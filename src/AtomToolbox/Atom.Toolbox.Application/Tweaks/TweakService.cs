@@ -89,10 +89,10 @@ public sealed class TweakService(
                 progress?.Report(Interlocked.Increment(ref done));
             }).ConfigureAwait(false);
 
-        // Legacy checks spawn a shell: keep concurrency low so old machines stay responsive.
+        // Check commands start PowerShell: 4 at a time keeps old machines responsive.
         await Parallel.ForEachAsync(
             legacy,
-            new ParallelOptions { MaxDegreeOfParallelism = 2, CancellationToken = cancellationToken },
+            new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = cancellationToken },
             async (tweak, token) =>
             {
                 var result = await executor.VerifyAsync(tweak, token).ConfigureAwait(false);

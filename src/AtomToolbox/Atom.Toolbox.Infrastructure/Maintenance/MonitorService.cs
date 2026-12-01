@@ -81,7 +81,11 @@ public sealed class MonitorService(RegistryStore registry, IEnvironmentService e
             }
         }, cancellationToken);
 
-    public async Task<OperationResult> BlockAsync(string executable, CancellationToken cancellationToken = default)
+    /// <summary>Registry writes and process kills run on a pool thread so the window stays responsive.</summary>
+    public Task<OperationResult> BlockAsync(string executable, CancellationToken cancellationToken = default) =>
+        Task.Run(() => Block(executable), cancellationToken);
+
+    private OperationResult Block(string executable)
     {
         if (!environment.IsElevated)
         {
@@ -132,7 +136,7 @@ public sealed class MonitorService(RegistryStore registry, IEnvironmentService e
             // The block applies to the next launch regardless.
         }
 
-        return await Task.FromResult(OperationResult.Success).ConfigureAwait(false);
+        return OperationResult.Success;
     }
 
     public Task<OperationResult> UnblockAsync(string executable, CancellationToken cancellationToken = default) =>

@@ -3,20 +3,26 @@ using Atom.Toolbox.Application.Abstractions;
 namespace Atom.Toolbox.Infrastructure.State;
 
 /// <summary>
-/// Tweak on/off memory, keyed by "page/tweak". Writes are debounced because a page
-/// state scan can touch dozens of entries in one burst.
+/// Tweak on/off memory, keyed by "page/tweak". A page scan can change dozens of entries in one
+/// burst, so writes are delayed by 700 ms and merged. <see cref="Flush"/> writes at once; the app
+/// calls it on exit so a quick close never loses a change.
 /// </summary>
-public sealed class TweakStateStore : ITweakStateStore
+public sealed class TweakStateStore : ITweakStateStore, IDisposable
 {
+    private static readonly TimeSpan SaveDelay = TimeSpan.FromMilliseconds(700);
+
     private readonly object _gate = new();
+    private readonly object _writeGate = new();
     private readonly Dictionary<string, bool> _states;
     private readonly string _path;
-    private CancellationTokenSource? _pendingSave;
+    private readonly Timer _saveTimer;
+    private bool _dirty;
 
     public TweakStateStore(IEnvironmentService environment)
     {
         _path = Path.Combine(environment.LocalAppDataDirectory, "tweak-state.json");
         _states = JsonFile.Read<Dictionary<string, bool>>(_path, []);
+        _saveTimer = new Timer(_ => Flush(), null, Timeout.Infinite, Timeout.Infinite);
     }
 
     public int ActiveCount
@@ -66,30 +72,36 @@ public sealed class TweakStateStore : ITweakStateStore
         }
     }
 
+    /// <summary>Writes pending changes now. Safe to call from any thread, any number of times.</summary>
+    public void Flush()
+    {
+        // The write lock keeps two flushes from writing out of order.
+        lock (_writeGate)
+        {
+            Dictionary<string, bool> copy;
+            lock (_gate)
+            {
+                if (!_dirty)
+                {
+                    return;
+                }
+                copy = new Dictionary<string, bool>(_states);
+                _dirty = false;
+            }
+            JsonFile.Write(_path, copy);
+        }
+    }
+
+    public void Dispose()
+    {
+        _saveTimer.Dispose();
+        Flush();
+    }
+
     private void ScheduleSave()
     {
-        _pendingSave?.Cancel();
-        _pendingSave?.Dispose();
-        var source = new CancellationTokenSource();
-        _pendingSave = source;
-
-        _ = Task.Run(async () =>
-        {
-            try
-            {
-                await Task.Delay(700, source.Token).ConfigureAwait(false);
-                Dictionary<string, bool> copy;
-                lock (_gate)
-                {
-                    copy = new Dictionary<string, bool>(_states);
-                }
-                JsonFile.Write(_path, copy);
-            }
-            catch (OperationCanceledException)
-            {
-                // A newer write superseded this one.
-            }
-        });
+        _dirty = true;
+        _saveTimer.Change(SaveDelay, Timeout.InfiniteTimeSpan);
     }
 
     private static string Key(string pageId, string tweakId) => pageId + "/" + tweakId;

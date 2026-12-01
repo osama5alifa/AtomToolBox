@@ -58,9 +58,9 @@ public sealed class SettingsViewModel : PageViewModel
         var application = new List<object>
         {
             new ActionRowViewModel(
-                "RESET ALL TWEAKS",
-                $"Deactivates all toggles across every tweak category ({_state.ActiveCount} currently active)",
-                "RESET",
+                "CLEAR SAVED TOGGLE STATE",
+                $"Marks all {_state.ActiveCount} saved toggles OFF in AtomToolBox only. Windows settings are NOT changed or reverted. Use CHECK STATE on a page to re-read the real state.",
+                "CLEAR",
                 ResetAsync),
             new SettingsRowViewModel
             {
@@ -80,8 +80,8 @@ public sealed class SettingsViewModel : PageViewModel
             new SettingsRowViewModel
             {
                 Name = "APP VERSION",
-                Description = "Atom ToolBox v0.2.6",
-                TagText = "0.2.6"
+                Description = "Atom ToolBox v" + Atom.Toolbox.Infrastructure.SystemInfo.AppVersion.Text,
+                TagText = Atom.Toolbox.Infrastructure.SystemInfo.AppVersion.Text
             }
         };
 
@@ -124,8 +124,7 @@ public sealed class SettingsViewModel : PageViewModel
                 new SettingsRowViewModel
                 {
                     Name = "INTEGRITY",
-                    Description = "CATALOG HASH AND DEBUGGER CHECKS RUN AT STARTUP",
-                    TagText = "SYSTEM_SECURE"
+                    Description = "CATALOG HASH AND DEBUGGER CHECKS RUN AT STARTUP. THE RESULT IS SHOWN AS SYSTEM_INTEGRITY IN THE STATUS BAR."
                 }
             ]
         });
@@ -165,7 +164,7 @@ public sealed class SettingsViewModel : PageViewModel
     private Task<ActionOutcome> ResetAsync()
     {
         _state.Clear();
-        _toast("TWEAK STATE RESET", "ALL TOGGLES MARKED INACTIVE");
+        _toast("SAVED TOGGLE STATE CLEARED", "WINDOWS SETTINGS WERE NOT CHANGED");
         Build();
         return Task.FromResult(new ActionOutcome(true, "DONE"));
     }

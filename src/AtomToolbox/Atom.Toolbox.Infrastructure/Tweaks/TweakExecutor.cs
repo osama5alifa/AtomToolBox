@@ -41,6 +41,16 @@ public sealed partial class TweakExecutor(
             return OperationResult.Fail("Administrator rights are required for this change. Restart AtomToolBox as administrator.");
         }
 
+        // Registry, service and accent actions are synchronous (service waits up to 20 s, accent
+        // restarts Explorer). Run the whole list on a pool thread so the window never freezes.
+        return await Task.Run(() => ApplyActionsAsync(actions, log, cancellationToken), cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<OperationResult> ApplyActionsAsync(
+        IReadOnlyList<TweakAction> actions,
+        IProgress<string>? log,
+        CancellationToken cancellationToken)
+    {
         var errors = new List<string>();
         foreach (var action in actions)
         {
@@ -97,9 +107,9 @@ public sealed partial class TweakExecutor(
             return TweakCheckResult.On;
         }
 
-        return string.IsNullOrWhiteSpace(tweak.LegacyCheck)
+        return string.IsNullOrWhiteSpace(tweak.Check)
             ? TweakCheckResult.Failed("This tweak has no verification command.")
-            : await RunLegacyCheckAsync(tweak.LegacyCheck, cancellationToken).ConfigureAwait(false);
+            : await RunCheckCommandAsync(tweak.Check, cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<OperationResult> ExecuteAsync(
@@ -125,6 +135,7 @@ public sealed partial class TweakExecutor(
                 return OperationResult.Success;
 
             case TweakActionKinds.Service:
+                // Runs on a pool thread (see ApplyAsync): stop/start may wait up to 20 s.
                 if (!string.IsNullOrWhiteSpace(action.Startup))
                 {
                     services.SetStartup(action.Service!, action.Startup);
@@ -240,7 +251,7 @@ public sealed partial class TweakExecutor(
         }
     }
 
-    private async Task<TweakCheckResult> RunLegacyCheckAsync(string check, CancellationToken cancellationToken)
+    internal async Task<TweakCheckResult> RunCheckCommandAsync(string check, CancellationToken cancellationToken = default)
     {
         ProcessRequest request;
         var match = PowerShellCheck().Match(check.Trim());
@@ -272,17 +283,28 @@ public sealed partial class TweakExecutor(
         return result.ExitCode == 0 ? TweakCheckResult.On : TweakCheckResult.Off;
     }
 
-    private static bool Matches(RegistryValue actual, TweakAction action)
+    /// <summary>
+    /// Compares a live registry value with the catalog value. Windows returns a DWORD as a signed
+    /// int and a QWORD as a signed long, while the catalog writes unsigned decimals such as
+    /// 4294967295, so numbers are compared as unsigned bit patterns.
+    /// </summary>
+    internal static bool Matches(RegistryValue actual, TweakAction action)
     {
         var expected = action.Value ?? string.Empty;
         try
         {
             return action.Type?.ToLowerInvariant() switch
             {
-                "dword" or "qword" =>
+                "dword" =>
                     actual.Data is not null &&
-                    Convert.ToInt64(actual.Data, CultureInfo.InvariantCulture) ==
-                    long.Parse(expected, CultureInfo.InvariantCulture),
+                    unchecked((uint)Convert.ToInt64(actual.Data, CultureInfo.InvariantCulture)) ==
+                    unchecked((uint)long.Parse(expected, CultureInfo.InvariantCulture)),
+                "qword" =>
+                    actual.Data is not null &&
+                    unchecked((ulong)Convert.ToInt64(actual.Data, CultureInfo.InvariantCulture)) ==
+                    (ulong.TryParse(expected, NumberStyles.Integer, CultureInfo.InvariantCulture, out var unsigned)
+                        ? unsigned
+                        : unchecked((ulong)long.Parse(expected, CultureInfo.InvariantCulture))),
                 "binary" =>
                     actual.Data is byte[] bytes &&
                     bytes.AsSpan().SequenceEqual(RegistryStore.ParseBinary(expected)),

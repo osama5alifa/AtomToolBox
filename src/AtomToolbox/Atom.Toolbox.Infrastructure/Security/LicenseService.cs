@@ -25,9 +25,16 @@ public sealed class LicenseService : ILicenseService
     {
         _tokenPath = Path.Combine(environment.AppDataDirectory, "license.token");
         LoadPublicKey();
-        if (File.Exists(_tokenPath))
+        try
         {
-            TryApply(File.ReadAllText(_tokenPath).Trim());
+            if (File.Exists(_tokenPath))
+            {
+                TryApply(File.ReadAllText(_tokenPath).Trim());
+            }
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+        {
+            // An unreadable token means the community tier; it must not stop the app.
         }
     }
 

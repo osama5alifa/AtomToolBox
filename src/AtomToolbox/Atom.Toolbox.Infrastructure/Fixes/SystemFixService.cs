@@ -19,7 +19,7 @@ public sealed class SystemFixService(
 {
     private const string GraphicsPath = @"SYSTEM\CurrentControlSet\Control\GraphicsDrivers";
 
-    public Task<FixResult> RepairDisplayAsync(CancellationToken cancellationToken = default)
+    public async Task<FixResult> RepairDisplayAsync(CancellationToken cancellationToken = default)
     {
         var notes = new List<string>();
         foreach (var key in new[] { "Configuration", "Connectivity", "ScaleFactors" })
@@ -47,8 +47,12 @@ public sealed class SystemFixService(
 
         try
         {
-            services.SetStartup("DispBrokerDesktopSvc", "automatic");
-            services.Start("DispBrokerDesktopSvc");
+            // Start waits up to 20 s for the service; keep that off the UI thread.
+            await Task.Run(() =>
+            {
+                services.SetStartup("DispBrokerDesktopSvc", "automatic");
+                services.Start("DispBrokerDesktopSvc");
+            }, cancellationToken).ConfigureAwait(true);
             notes.Add("Display broker running");
         }
         catch (Exception ex)
@@ -67,25 +71,46 @@ public sealed class SystemFixService(
         }
 
         var ok = count > 0;
-        return Task.FromResult(ok
+        return ok
             ? FixResult.Success("Display mode saved. Restart if it still drops to 60 Hz.")
-            : FixResult.Fail(string.Join(". ", notes)));
+            : FixResult.Fail(string.Join(". ", notes));
     }
 
+    /// <summary>The final PowerShell for every script-based repair. The self-test parses each one.</summary>
+    internal static readonly IReadOnlyDictionary<string, string> Scripts = new Dictionary<string, string>
+    {
+        ["search"] = WithChecks(SearchScript, running: ["WSearch"]),
+        ["bluetooth"] = WithChecks(BluetoothScript, running: ["bthserv"]),
+        ["nvidia"] = WithChecks(NvidiaScript, running: ["NVDisplay.ContainerLocalSystem"]),
+        ["network"] = WithChecks(NetworkScript, running: ["Dhcp", "Dnscache"]),
+        ["pagefile"] = PageFileScript,
+        ["windowsupdate"] = WithChecks(WindowsUpdateScript, notDisabled: ["wuauserv", "bits", "cryptsvc"]),
+        ["wmi"] = WithChecks(WmiScript, running: ["Winmgmt"]),
+        ["store"] = WithChecks(StoreScript, notDisabled: ["AppXSvc", "ClipSVC", "InstallService"]),
+        ["audio"] = WithChecks(AudioScript, running: ["AudioEndpointBuilder", "Audiosrv"]),
+        ["print"] = WithChecks(PrintScript, running: ["Spooler"]),
+        ["shell"] = WithChecks(ShellScript,
+            extra: "if (-not (Get-Process -Name explorer -ErrorAction SilentlyContinue)) { $problems += 'Explorer is not running' }"),
+        ["security"] = WithChecks(SecurityScript, running: ["wscsvc"]),
+        ["time"] = WithChecks(TimeScript, running: ["W32Time"]),
+        ["devices"] = WithChecks(DevicesScript, running: ["PlugPlay"]),
+        ["gaming"] = WithChecks(GamingScript, notDisabled: ["XblAuthManager", "XblGameSave", "XboxNetApiSvc", "GamingServices"])
+    };
+
     public Task<FixResult> RepairSearchAsync(CancellationToken cancellationToken = default) =>
-        RunScriptAsync(SearchScript, "Search services restarted and the search packages re-registered.", cancellationToken);
+        RunScriptAsync(Scripts["search"], "Search services restarted and the search packages re-registered.", cancellationToken);
 
     public Task<FixResult> RepairBluetoothAsync(CancellationToken cancellationToken = default) =>
-        RunScriptAsync(BluetoothScript, "Bluetooth services and devices re-enabled. Restart if the radio is still missing.", cancellationToken);
+        RunScriptAsync(Scripts["bluetooth"], "Bluetooth services and devices re-enabled. Restart if the radio is still missing.", cancellationToken);
 
     public Task<FixResult> RepairNvidiaAsync(CancellationToken cancellationToken = default) =>
-        RunScriptAsync(NvidiaScript, "NVIDIA services restarted and the Control Panel package refreshed.", cancellationToken);
+        RunScriptAsync(Scripts["nvidia"], "NVIDIA services restarted and the Control Panel package refreshed.", cancellationToken);
 
     public Task<FixResult> ResetNetworkAsync(CancellationToken cancellationToken = default) =>
-        RunScriptAsync(NetworkScript, "Network adapters enabled and the TCP/IP stack reset. Restart Windows.", cancellationToken);
+        RunScriptAsync(Scripts["network"], "Network adapters enabled, TCP/IP stack and firewall reset. Restart Windows.", cancellationToken);
 
     public Task<FixResult> EnablePageFileAsync(CancellationToken cancellationToken = default) =>
-        RunScriptAsync(PageFileScript, "Automatic managed page file enabled. Restart Windows.", cancellationToken);
+        RunScriptAsync(Scripts["pagefile"], "Automatic managed page file enabled. Restart Windows.", cancellationToken);
 
     public Task<FixResult> OpenMicrophoneAsync(CancellationToken cancellationToken = default)
     {
@@ -105,34 +130,69 @@ public sealed class SystemFixService(
     }
 
     public Task<FixResult> RepairWindowsUpdateAsync(CancellationToken cancellationToken = default) =>
-        RunScriptAsync(WindowsUpdateScript, "Windows Update cache and services reset. Check for updates again.", cancellationToken);
+        RunScriptAsync(Scripts["windowsupdate"], "Windows Update cache and services reset. Check for updates again.", cancellationToken);
 
     public Task<FixResult> RepairWmiAsync(CancellationToken cancellationToken = default) =>
-        RunScriptAsync(WmiScript, "WMI repository checked and the service restarted.", cancellationToken);
+        RunScriptAsync(Scripts["wmi"], "WMI repository checked and the service restarted.", cancellationToken);
 
     public Task<FixResult> RepairStoreAsync(CancellationToken cancellationToken = default) =>
-        RunScriptAsync(StoreScript, "Microsoft Store services resets and the Store package refreshed.", cancellationToken);
+        RunScriptAsync(Scripts["store"], "Microsoft Store services reset and the Store package refreshed.", cancellationToken);
 
     public Task<FixResult> RepairAudioAsync(CancellationToken cancellationToken = default) =>
-        RunScriptAsync(AudioScript, "Audio services restarted and audio devices re-enabled.", cancellationToken);
+        RunScriptAsync(Scripts["audio"], "Audio services restarted and audio devices re-enabled.", cancellationToken);
 
     public Task<FixResult> RepairPrintAsync(CancellationToken cancellationToken = default) =>
-        RunScriptAsync(PrintScript, "Print Spooler restarted and the spool folder cleared.", cancellationToken);
+        RunScriptAsync(Scripts["print"], "Print Spooler restarted and the spool folder cleared.", cancellationToken);
 
     public Task<FixResult> RepairShellAsync(CancellationToken cancellationToken = default) =>
-        RunScriptAsync(ShellScript, "Explorer restarted and the icon, thumbnail and shell caches rebuilt.", cancellationToken);
+        RunScriptAsync(Scripts["shell"], "Explorer restarted and the icon, thumbnail and shell caches rebuilt.", cancellationToken);
 
     public Task<FixResult> RepairSecurityAsync(CancellationToken cancellationToken = default) =>
-        RunScriptAsync(SecurityScript, "Windows Security services started and protection policies cleared.", cancellationToken);
+        RunScriptAsync(Scripts["security"], "Windows Security services started and protection policies cleared.", cancellationToken);
 
     public Task<FixResult> RepairTimeAsync(CancellationToken cancellationToken = default) =>
-        RunScriptAsync(TimeScript, "Windows Time service restarted and the clock resynchronized.", cancellationToken);
+        RunScriptAsync(Scripts["time"], "Windows Time service restarted and the clock resynchronized.", cancellationToken);
 
     public Task<FixResult> RepairDevicesAsync(CancellationToken cancellationToken = default) =>
-        RunScriptAsync(DevicesScript, "Device tree rescanned and error devices re-enabled.", cancellationToken);
+        RunScriptAsync(Scripts["devices"], "Device tree rescanned and error devices re-enabled.", cancellationToken);
 
     public Task<FixResult> RepairGamingAsync(CancellationToken cancellationToken = default) =>
-        RunScriptAsync(GamingScript, "Xbox and Gaming Services restored. Restart if a game still cannot sign in.", cancellationToken);
+        RunScriptAsync(Scripts["gaming"], "Xbox and Gaming Services restored. Restart if a game still cannot sign in.", cancellationToken);
+
+    /// <summary>
+    /// Replaces the script's final <c>exit 0</c> with a check, so a repair reports failure when its
+    /// main service is still not running or still disabled. A service that does not exist (custom
+    /// Windows builds) is skipped, not counted as a failure. A service that is still starting gets
+    /// 5 seconds.
+    /// </summary>
+    internal static string WithChecks(string script, string[]? running = null, string[]? notDisabled = null, string? extra = null)
+    {
+        var body = script.TrimEnd();
+        if (body.EndsWith("exit 0", StringComparison.Ordinal))
+        {
+            body = body[..^"exit 0".Length].TrimEnd();
+        }
+
+        static string List(string[]? names) =>
+            string.Join(",", (names ?? []).Select(n => "'" + n.Replace("'", "''") + "'"));
+
+        return body + "\n" +
+               "$problems = @()\n" +
+               "foreach ($n in @(" + List(running) + ")) {\n" +
+               "    $s = Get-Service -Name $n -ErrorAction SilentlyContinue\n" +
+               "    if ($s) {\n" +
+               "        for ($i = 0; $i -lt 10 -and $s.Status -ne 'Running'; $i++) { Start-Sleep -Milliseconds 500; $s.Refresh() }\n" +
+               "        if ($s.Status -ne 'Running') { $problems += \"$n is $($s.Status)\" }\n" +
+               "    }\n" +
+               "}\n" +
+               "foreach ($n in @(" + List(notDisabled) + ")) {\n" +
+               "    $s = Get-Service -Name $n -ErrorAction SilentlyContinue\n" +
+               "    if ($s -and $s.StartType -eq 'Disabled') { $problems += \"$n is disabled\" }\n" +
+               "}\n" +
+               (extra is null ? "" : extra + "\n") +
+               "if ($problems.Count -gt 0) { Write-Output ('Not fixed: ' + ($problems -join '; ')); exit 1 }\n" +
+               "exit 0\n";
+    }
 
     public async Task<FixResult> RepairComponentStoreAsync(CancellationToken cancellationToken = default)
     {
@@ -402,12 +462,14 @@ public sealed class SystemFixService(
 
     private const string BluetoothScript = """
         $ErrorActionPreference = 'SilentlyContinue'
-        $demand = @('bthserv','BthAvctpSvc','BTAGService','BluetoothUserService','DeviceAssociationService','DeviceInstall','DsmSvc','PlugPlay','RmSvc','NcbService','hidserv','SENS','EventSystem','RpcSs')
+        # SENS, EventSystem and RpcSs are core services that run Automatic by default; this repair
+        # no longer changes them (0.2.6 set SENS and EventSystem to Manual).
+        $demand = @('bthserv','BthAvctpSvc','BTAGService','BluetoothUserService','DeviceAssociationService','DeviceInstall','DsmSvc','PlugPlay','RmSvc','NcbService','hidserv')
         foreach ($name in $demand) {
             Set-ItemProperty -LiteralPath ('HKLM:\SYSTEM\CurrentControlSet\Services\' + $name) -Name Start -Value 3 -Type DWord
             & sc.exe config $name start= demand | Out-Null
         }
-        $automatic = @('bthserv','DeviceAssociationService','PlugPlay','RmSvc','RpcSs')
+        $automatic = @('bthserv','DeviceAssociationService','PlugPlay','RmSvc')
         foreach ($name in $automatic) {
             Set-ItemProperty -LiteralPath ('HKLM:\SYSTEM\CurrentControlSet\Services\' + $name) -Name Start -Value 2 -Type DWord
             & sc.exe config $name start= auto | Out-Null
@@ -417,10 +479,10 @@ public sealed class SystemFixService(
             Set-ItemProperty -LiteralPath ('HKLM:\SYSTEM\CurrentControlSet\Services\' + $name) -Name Start -Value 3 -Type DWord
             & sc.exe config $name start= demand | Out-Null
         }
-        Remove-Item -LiteralPath 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\System' -Name AllowBluetooth -Force
+        Remove-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\System' -Name AllowBluetooth -Force
         Remove-Item -LiteralPath 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Wireless' -Recurse -Force
         Set-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\BTHPORT\Parameters' -Name SystemRemoteAccessEnabled -Value 1 -Type DWord
-        Set-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\RadioManagement\SystemRadioState' -Value 0 -Type DWord
+        Set-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\RadioManagement\SystemRadioState' -Name '(default)' -Value 0 -Type DWord
         Set-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\BluetoothUserService' -Name Type -Value 96 -Type DWord
         Set-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\BluetoothUserService' -Name UserServiceFlags -Value 3 -Type DWord
         $patterns = @('*BTH*','*BLUETOOTH*','*VID_8087*','*VID_0BDA*','*VID_0CF3*','*VID_0A5C*','*VID_0E8D*','*VID_0A12*','*VID_13D3*','*VID_0489*')

@@ -134,15 +134,21 @@ public sealed class HistoryViewModel : PageViewModel
         BusyText = "REVERTING HISTORY...";
         try
         {
+            // Newest first. A successful revert removes its entry; failed entries stay listed.
+            var failed = 0;
             foreach (var entry in entries)
             {
                 var result = await _history.RevertAsync(entry, new Progress<string>(Console.Write));
                 Console.Write(result.Ok ? $"{entry.Name}: reverted." : $"{entry.Name}: {result.Error}");
+                if (!result.Ok)
+                {
+                    failed++;
+                }
             }
 
-            _history.Clear();
             Rebuild();
-            _toast("HISTORY REVERTED", $"{entries.Length} ENTRIES PROCESSED");
+            _toast(failed == 0 ? "HISTORY REVERTED" : "REVERT FINISHED WITH ISSUES",
+                $"{entries.Length - failed} REVERTED / {failed} KEPT IN HISTORY");
         }
         finally
         {

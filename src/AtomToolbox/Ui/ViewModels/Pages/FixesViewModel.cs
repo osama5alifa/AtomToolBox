@@ -175,10 +175,12 @@ public sealed class FixesViewModel : PageViewModel
             [
                 new ActionRowViewModel(
                     "NETWORK & WI-FI RESET",
-                    "Enables every network adapter, turns on WLAN AutoConfig, resets Winsock, TCP/IP and the firewall, then flushes DNS. Restart Windows afterwards.",
+                    "Enables every network adapter, turns on WLAN AutoConfig, resets Winsock and TCP/IP, flushes DNS and RESETS WINDOWS FIREWALL TO DEFAULTS (all custom firewall rules are deleted). Restart Windows afterwards.",
                     "RUN FIX",
                     () => ConfirmThen("NETWORK & WI-FI RESET",
-                        "This resets the network stack and firewall rules and will briefly disconnect all connections.\n\nRestart Windows afterwards.\n\nContinue?",
+                        "WARNING: this also resets Windows Firewall to its defaults.\n" +
+                        "Every custom firewall rule, including rules added by other apps, is DELETED. AtomToolBox cannot restore them.\n\n" +
+                        "It also resets the network stack and briefly disconnects all connections. Restart Windows afterwards.\n\nContinue?",
                         _fixes.ResetNetworkAsync)),
                 new ActionRowViewModel(
                     "PAGE FILE",

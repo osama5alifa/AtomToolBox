@@ -6,6 +6,7 @@ using Atom.Toolbox.Application.Abstractions;
 using Atom.Toolbox.Domain.Common;
 using Atom.Toolbox.Domain.Maintenance;
 using Atom.Toolbox.Infrastructure.Processes;
+using Atom.Toolbox.Infrastructure.Security;
 
 namespace Atom.Toolbox.Infrastructure.Apps;
 
@@ -30,12 +31,13 @@ public sealed class AppInstallerService(IEnvironmentService environment) : IAppI
 
     static AppInstallerService()
     {
-        Client.DefaultRequestHeaders.UserAgent.ParseAdd("AtomToolBox/0.2.6");
+        Client.DefaultRequestHeaders.UserAgent.ParseAdd("AtomToolBox/" + Atom.Toolbox.Infrastructure.SystemInfo.AppVersion.Text);
     }
 
     public async Task<OperationResult> InstallAsync(
         AppCatalogEntry app,
         IProgress<AppInstallProgress> progress,
+        Func<string, Task<bool>>? confirmUntrusted = null,
         CancellationToken cancellationToken = default)
     {
         if (!_running.TryAdd(app.Id, CancellationTokenSource.CreateLinkedTokenSource(cancellationToken)))
@@ -52,6 +54,29 @@ public sealed class AppInstallerService(IEnvironmentService environment) : IAppI
             progress.Report(new AppInstallProgress(app.Id, "DOWNLOADING", 0));
             await DownloadAsync(app.Url, temp, app.Id, progress, token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
+
+            // The installer runs elevated. Check its signature first; an unsigned or broken
+            // signature needs the user's explicit OK. Portable and ZIP apps are never run.
+            if (RunsInstaller(app))
+            {
+                progress.Report(new AppInstallProgress(app.Id, "VERIFYING", 100));
+                var signature = Authenticode.Verify(temp);
+                if (signature.Status != SignatureStatus.Valid)
+                {
+                    var question =
+                        $"{app.Name}: {signature.Detail}.\n\n" +
+                        (signature.Signer is null ? "" : $"Signer: {signature.Signer}\n\n") +
+                        $"Downloaded from: {app.Url}\n\n" +
+                        "AtomToolBox would run this installer with administrator rights. " +
+                        "Only continue if you trust this file.\n\nInstall anyway?";
+                    var allowed = confirmUntrusted is not null && await confirmUntrusted(question).ConfigureAwait(false);
+                    if (!allowed)
+                    {
+                        progress.Report(new AppInstallProgress(app.Id, "CANCELLED", 0, signature.Detail));
+                        return OperationResult.Fail($"Not installed: {signature.Detail}.");
+                    }
+                }
+            }
 
             progress.Report(new AppInstallProgress(app.Id, "INSTALLING", 100));
             var install = await InstallPackageAsync(app, temp, token).ConfigureAwait(false);
@@ -148,7 +173,8 @@ public sealed class AppInstallerService(IEnvironmentService environment) : IAppI
                     "msiexec.exe",
                     ["/i", file, "/norestart"],
                     Timeout: TimeSpan.FromMinutes(30)), cancellationToken).ConfigureAwait(false);
-                return result.Ok
+                // 3010 = installed, restart required.
+                return result.Ok || (!result.TimedOut && result.ExitCode == 3010)
                     ? OperationResult.Success
                     : OperationResult.Fail(Describe(result));
             }
@@ -204,6 +230,10 @@ public sealed class AppInstallerService(IEnvironmentService environment) : IAppI
             ? OperationResult.Success
             : OperationResult.Fail($"The installer exited with code {process.ExitCode}.");
     }
+
+    /// <summary>MSI and EXE installers are executed; portable and ZIP apps are only copied or extracted.</summary>
+    private static bool RunsInstaller(AppCatalogEntry app) =>
+        app.InstallType.ToLowerInvariant() is not ("portable" or "zip_extract");
 
     private static string Describe(ProcessResult result)
     {

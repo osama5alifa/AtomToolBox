@@ -35,7 +35,8 @@ public interface ICleanerService
 
 public interface IAppInstallerService
 {
-    Task<OperationResult> InstallAsync(AppCatalogEntry app, IProgress<AppInstallProgress> progress, CancellationToken cancellationToken = default);
+    /// <summary>Downloads and installs. <paramref name="confirmUntrusted"/> is asked before an unsigned or badly signed installer runs; null means refuse.</summary>
+    Task<OperationResult> InstallAsync(AppCatalogEntry app, IProgress<AppInstallProgress> progress, Func<string, Task<bool>>? confirmUntrusted = null, CancellationToken cancellationToken = default);
     void Cancel(string appId);
 }
 

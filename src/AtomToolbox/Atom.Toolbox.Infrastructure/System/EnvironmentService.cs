@@ -141,9 +141,21 @@ public sealed class EnvironmentService : IEnvironmentService
         Process.Start(new ProcessStartInfo(target) { UseShellExecute = true });
     }
 
+    /// <summary>
+    /// Creates a per-user data folder. If Windows refuses (restricted account, broken profile,
+    /// security software), the path is still returned: saving state then fails quietly in
+    /// <c>JsonFile.Write</c> instead of stopping the app at startup ("could not start" in 0.2.6).
+    /// </summary>
     private static string EnsureDirectory(string path)
     {
-        Directory.CreateDirectory(path);
+        try
+        {
+            Directory.CreateDirectory(path);
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or NotSupportedException)
+        {
+            // State persistence is optional; the app must still start.
+        }
         return path;
     }
 

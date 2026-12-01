@@ -232,6 +232,7 @@ public sealed class AppsViewModel : PageViewModel
                 ProgressText = update.Stage switch
                 {
                     "DOWNLOADING" => $"DOWNLOADING {app.Id.ToUpperInvariant()}... {update.Percent}%",
+                    "VERIFYING" => $"CHECKING THE SIGNATURE OF {app.Id.ToUpperInvariant()}...",
                     "INSTALLING" => $"INSTALLING {app.Id.ToUpperInvariant()}...",
                     "DONE" => $"{app.Id.ToUpperInvariant()} INSTALLED",
                     "CANCELLED" => $"{app.Id.ToUpperInvariant()} CANCELLED",
@@ -245,7 +246,7 @@ public sealed class AppsViewModel : PageViewModel
                 }
             });
 
-            var result = await _installer.InstallAsync(app, progress);
+            var result = await _installer.InstallAsync(app, progress, ConfirmUntrustedAsync);
             if (result.Ok)
             {
                 ProgressPercent = 100;
@@ -266,6 +267,16 @@ public sealed class AppsViewModel : PageViewModel
             ProgressText = "";
         }
     }
+
+    /// <summary>Asked from a pool thread; shows the warning on the UI thread. Default button: No.</summary>
+    private static Task<bool> ConfirmUntrustedAsync(string message) =>
+        System.Windows.Application.Current.Dispatcher.InvokeAsync(() =>
+            System.Windows.MessageBox.Show(
+                message,
+                "Atom ToolBox - installer not verified",
+                System.Windows.MessageBoxButton.YesNo,
+                System.Windows.MessageBoxImage.Warning,
+                System.Windows.MessageBoxResult.No) == System.Windows.MessageBoxResult.Yes).Task;
 
     private void Cancel()
     {

@@ -30,6 +30,7 @@ namespace Atom.Toolbox.Desktop;
 internal sealed class AtomApplication : System.Windows.Application
 {
     private TimerResolutionService? _timer;
+    private TweakStateStore? _state;
     private EventWaitHandle? _activator;
     private Thread? _activationThread;
 
@@ -49,6 +50,7 @@ internal sealed class AtomApplication : System.Windows.Application
         var catalog = CatalogResources.Tweaks;
         var settings = new SettingsStore(environment);
         var state = new TweakStateStore(environment);
+        _state = state;
         var license = new LicenseService(environment);
         var integrity = new IntegrityService();
 
@@ -61,10 +63,27 @@ internal sealed class AtomApplication : System.Windows.Application
         var executor = new TweakExecutor(registry, serviceHost, processes, environment, powerPlans, accents);
 
         var startup = new StartupService(registry);
-        var history = new HistoryService(new HistoryStore(environment), catalog, executor, state, startup, processes);
+        var contextMenu = new ContextMenuService(registry);
+        var history = new HistoryService(new HistoryStore(environment), catalog, executor, state, startup, contextMenu);
         var tweaks = new TweakService(executor, state, history, license);
 
-        var contextMenu = new ContextMenuService(registry);
+        // Verbs added by 0.2.6 and earlier can run code from a crafted file name. Rewrite them
+        // at start, off the UI thread, even if the Context Menu page is never opened.
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                var migrated = contextMenu.MigrateLegacyCommands();
+                if (migrated > 0)
+                {
+                    AppLog.Info($"contextmenu: replaced {migrated} legacy verb command(s)");
+                }
+            }
+            catch (Exception ex)
+            {
+                AppLog.Error("contextmenu-migrate", ex);
+            }
+        });
         var cleaner = new CleanerService(processes, environment, serviceHost);
         var monitor = new MonitorService(registry, environment);
         var debloat = new DebloatService(processes, new DebloatCatalog(), environment);
@@ -185,6 +204,7 @@ internal sealed class AtomApplication : System.Windows.Application
     protected override void OnExit(ExitEventArgs e)
     {
         _timer?.Dispose();
+        _state?.Dispose(); // Writes any toggle change made in the last 700 ms.
         _activator?.Dispose();
         _activator = null;
         base.OnExit(e);

@@ -27,33 +27,79 @@ public sealed class ServiceHost
             throw new Win32Exception(Marshal.GetLastWin32Error(), $"Could not set the startup mode of '{serviceName}'.");
         }
 
+        // "automatic" deliberately leaves the delayed-start flag as it is. Several Windows services
+        // (for example WSearch) are "Automatic (Delayed)" by default, and reverting a tweak to
+        // "automatic" must return them to that default rather than clear the flag.
         if (startup.Equals("delayed", StringComparison.OrdinalIgnoreCase))
         {
             var delayed = new ServiceDelayedAutoStart { Delayed = true };
-            ChangeServiceConfig2(handle.DangerousGetHandle(), 3, ref delayed);
+            if (!ChangeServiceConfig2(handle.DangerousGetHandle(), 3, ref delayed))
+            {
+                throw new Win32Exception(Marshal.GetLastWin32Error(), $"Could not set delayed start for '{serviceName}'.");
+            }
         }
     }
 
-    public void Stop(string serviceName) => Control(serviceName, stop: true);
-
-    public void Start(string serviceName) => Control(serviceName, stop: false);
-
-    private void Control(string serviceName, bool stop)
+    /// <summary>Current SERVICE_STATUS state: 1 stopped, 2 start pending, 3 stop pending, 4 running.</summary>
+    public uint GetState(string serviceName)
     {
-        using var handle = OpenService(serviceName, ServiceAccess.Stop | ServiceAccess.Start | ServiceAccess.QueryStatus);
-        var control = stop ? 1u : 0u;
-        if (!ControlService(handle.DangerousGetHandle(), control, out _))
+        using var handle = OpenService(serviceName, ServiceAccess.QueryStatus);
+        if (!QueryServiceStatus(handle.DangerousGetHandle(), out var status))
+        {
+            throw new Win32Exception(Marshal.GetLastWin32Error(), $"Could not query service '{serviceName}'.");
+        }
+        return status.CurrentState;
+    }
+
+    private const uint ServiceStopped = 1;
+    private const uint ServiceRunning = 4;
+    private const int ErrorServiceNotActive = 1062;
+    private const int ErrorServiceAlreadyRunning = 1056;
+    private static readonly TimeSpan StateTimeout = TimeSpan.FromSeconds(20);
+
+    /// <summary>Sends SERVICE_CONTROL_STOP and waits up to 20 s for STOPPED. Already stopped is success.</summary>
+    public void Stop(string serviceName)
+    {
+        using var handle = OpenService(serviceName, ServiceAccess.Stop | ServiceAccess.QueryStatus);
+        if (!ControlService(handle.DangerousGetHandle(), 1, out _))
         {
             var error = Marshal.GetLastWin32Error();
-            // 1062 = service not started, 1056 = already running.
-            if ((stop && error == 1062) || (!stop && error == 1056))
+            if (error == ErrorServiceNotActive)
             {
                 return;
             }
-            throw new Win32Exception(error, $"Could not {(stop ? "stop" : "start")} service '{serviceName}'.");
+            throw new Win32Exception(error, $"Could not stop service '{serviceName}'.");
         }
 
-        var deadline = DateTime.UtcNow.AddSeconds(20);
+        // Unchanged from 0.2.6: a slow stop is not reported as a failure.
+        WaitForState(handle, serviceName, ServiceStopped, failOnTimeout: false);
+    }
+
+    /// <summary>
+    /// Starts the service with StartService and waits up to 20 s for RUNNING. Already running is
+    /// success. A service that stops again, or is still starting after 20 s, is reported as a
+    /// failure. (0.2.6 sent ControlService with code 0, which Windows rejects, so start always failed.)
+    /// </summary>
+    public void Start(string serviceName)
+    {
+        using var handle = OpenService(serviceName, ServiceAccess.Start | ServiceAccess.QueryStatus);
+        if (!StartService(handle.DangerousGetHandle(), 0, null))
+        {
+            var error = Marshal.GetLastWin32Error();
+            if (error == ErrorServiceAlreadyRunning)
+            {
+                return;
+            }
+            throw new Win32Exception(error, $"Could not start service '{serviceName}'.");
+        }
+
+        WaitForState(handle, serviceName, ServiceRunning, failOnTimeout: true);
+    }
+
+    private static void WaitForState(SafeServiceHandle handle, string serviceName, uint target, bool failOnTimeout)
+    {
+        var deadline = DateTime.UtcNow + StateTimeout;
+        uint state = 0;
         while (DateTime.UtcNow < deadline)
         {
             if (!QueryServiceStatus(handle.DangerousGetHandle(), out var status))
@@ -61,12 +107,25 @@ public sealed class ServiceHost
                 throw new Win32Exception(Marshal.GetLastWin32Error(), $"Could not query service '{serviceName}'.");
             }
 
-            var state = status.CurrentState;
-            if (stop && state == 1) return;
-            if (!stop && state == 4) return;
-            if (state == 1 && !stop) return;
+            state = status.CurrentState;
+            if (state == target)
+            {
+                return;
+            }
+
+            if (target == ServiceRunning && state == ServiceStopped)
+            {
+                throw new InvalidOperationException(
+                    $"Service '{serviceName}' stopped right after starting (exit code {status.Win32ExitCode}).");
+            }
 
             Thread.Sleep(150);
+        }
+
+        if (failOnTimeout)
+        {
+            throw new TimeoutException(
+                $"Service '{serviceName}' did not reach the expected state within {StateTimeout.TotalSeconds:0} s (state {state}).");
         }
     }
 
@@ -145,7 +204,7 @@ public sealed class ServiceHost
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool ChangeServiceConfig2(IntPtr service, uint infoLevel, ref ServiceDelayedAutoStart info);
 
-    [DllImport("advapi32.dll", SetLastError = true)]
+    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode, EntryPoint = "StartServiceW")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool StartService(IntPtr service, int argc, string[]? argv);
 

@@ -17,6 +17,9 @@ public interface ITweakStateStore
     int ActiveCount { get; }
     IReadOnlyDictionary<string, bool> Snapshot();
     void Clear();
+
+    /// <summary>Writes pending changes immediately (called on exit).</summary>
+    void Flush();
 }
 
 public sealed record TweakToggleResult(bool Ok, bool Enabled, string? Error = null);

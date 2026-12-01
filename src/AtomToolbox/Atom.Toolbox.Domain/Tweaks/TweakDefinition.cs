@@ -9,7 +9,8 @@ public sealed class TweakDefinition
     public bool RequiresAdmin { get; init; }
     public IReadOnlyList<TweakAction> Apply { get; init; } = Array.Empty<TweakAction>();
     public IReadOnlyList<TweakAction> Revert { get; init; } = Array.Empty<TweakAction>();
-    public string? LegacyCheck { get; init; }
+    /// <summary>PowerShell check command from the catalog key "check". Exit code 0 means the tweak is on.</summary>
+    public string? Check { get; init; }
 
     /// <summary>
     /// Registry-only tweaks are verified natively by reading back every value that was written.

@@ -18,9 +18,12 @@ public interface IMonitorService
 
 public interface IHistoryService
 {
+    /// <summary>A snapshot copy, newest first. Safe to enumerate while other threads add entries.</summary>
     IReadOnlyList<HistoryEntry> Entries { get; }
     void Add(HistoryEntry entry);
     void Clear();
+
+    /// <summary>Undoes the change. On success the entry is removed from the history.</summary>
     Task<OperationResult> RevertAsync(HistoryEntry entry, IProgress<string>? log = null, CancellationToken cancellationToken = default);
 }
 

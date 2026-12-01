@@ -6,31 +6,142 @@ using Atom.Toolbox.Infrastructure.Registry;
 namespace Atom.Toolbox.Infrastructure.ContextMenu;
 
 /// <summary>
-/// All context-menu entries are written directly to HKCU. The five "add" verbs use the
-/// same keys and command lines as the legacy helper, but no PowerShell process is spawned.
+/// Builds the command lines for the "add" verbs.
+/// Explorer pastes the clicked path into %1/%V before it starts the process. A placeholder must
+/// therefore never sit inside PowerShell code: a file name containing a quote would become code.
+/// Instead, cmd stores the path in the ATOM_PATH variable, inside double quotes (a Windows file
+/// name cannot contain a double quote), and PowerShell reads that variable as data.
+/// </summary>
+internal static class ContextMenuCommands
+{
+    public const string PathVariable = "ATOM_PATH";
+
+    public const string CopyPathScript = "Set-Clipboard -Value $env:ATOM_PATH";
+    public const string PowerShellHereScript = "Set-Location -LiteralPath $env:ATOM_PATH";
+
+    /// <summary>
+    /// <c>/s</c> with a leading quote makes cmd strip only the outer pair, so the inner quotes
+    /// around the path survive. <c>/d</c> skips AutoRun, <c>/v:off</c> stops <c>!</c> expansion.
+    /// </summary>
+    public static string PowerShellWithPath(string placeholder, string script, bool hidden, bool noExit) =>
+        "cmd.exe /d /v:off /s /c \"set \"" + PathVariable + "=" + placeholder + "\" && powershell.exe -NoProfile" +
+        (hidden ? " -WindowStyle Hidden" : "") +
+        (noExit ? " -NoExit" : "") +
+        " -Command \"" + script + "\"\"";
+
+    /// <summary>
+    /// Builds the elevated cmd argument from the variable inside PowerShell. The path ends up in
+    /// double quotes inside a <c>/s /c "..."</c> wrapper. Files and folders need different
+    /// switches: <c>takeown /r</c> rejects a file. <paramref name="elevate"/> is false only in
+    /// the self-test, which cannot answer a UAC prompt.
+    /// </summary>
+    public static string TakeOwnershipScript(bool folder, bool elevate) =>
+        "$p=$env:ATOM_PATH; $q=[char]34; " +
+        "$a='/d /v:off /s /c '+$q+'takeown /f '+$q+$p+$q+'" + (folder ? " /r /d y" : "") +
+        " && icacls '+$q+$p+$q+' /grant *S-1-5-32-544:F" + (folder ? " /t" : "") + "'+$q; " +
+        (elevate
+            ? "Start-Process cmd.exe -Verb RunAs -ArgumentList $a"
+            : "Start-Process cmd.exe -ArgumentList $a -Wait -WindowStyle Hidden");
+}
+
+/// <summary>
+/// All context-menu entries are written directly to the registry. The "add" verbs live in HKCU;
+/// the "remove" entries use the HKLM shell-extension block list. No helper process is spawned.
 /// </summary>
 public sealed class ContextMenuService(RegistryStore registry) : IContextMenuService
 {
     private const string BlockedKey = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Shell Extensions\Blocked";
     private const string ExplorerAdvanced = @"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced";
 
-    private const string CopyPathCommand =
-        "powershell.exe -NoProfile -WindowStyle Hidden -Command \"Set-Clipboard -Value '%1'\"";
+    internal static readonly string CopyPathCommand =
+        ContextMenuCommands.PowerShellWithPath("%1", ContextMenuCommands.CopyPathScript, hidden: true, noExit: false);
 
+    // Not injectable: with /s, cmd keeps the quotes because the command does not start with one.
     private const string CmdHereCommand = "cmd.exe /s /k pushd \"%V\"";
-    private const string PowerShellHereCommand =
-        "powershell.exe -NoProfile -NoExit -Command \"Set-Location -LiteralPath '%V'\"";
+
+    internal static readonly string PowerShellHereCommand =
+        ContextMenuCommands.PowerShellWithPath("%V", ContextMenuCommands.PowerShellHereScript, hidden: false, noExit: true);
 
     private const string NotepadCommand = "notepad.exe \"%1\"";
 
-    private const string TakeOwnershipCommand =
-        "powershell.exe -NoProfile -WindowStyle Hidden -Command \"Start-Process cmd -Verb RunAs -ArgumentList '/c takeown /f \\\"%1\\\" /r /d y && icacls \\\"%1\\\" /grant *S-1-5-32-544:F /t'\"";
+    internal static readonly string TakeOwnershipFileCommand = ContextMenuCommands.PowerShellWithPath(
+        "%1", ContextMenuCommands.TakeOwnershipScript(folder: false, elevate: true), hidden: true, noExit: false);
+
+    internal static readonly string TakeOwnershipFolderCommand = ContextMenuCommands.PowerShellWithPath(
+        "%1", ContextMenuCommands.TakeOwnershipScript(folder: true, elevate: true), hidden: true, noExit: false);
+
+    /// <summary>
+    /// Exact command lines written by 0.2.6 and earlier, with the safe commands each may become.
+    /// They put the path inside single-quoted PowerShell and are replaced by
+    /// <see cref="MigrateLegacyCommands"/>. Only these exact values are rewritten, so a command
+    /// the user changed by hand is left alone. 0.2.6 used one take-ownership command for files
+    /// and folders; each verb key gets its own replacement.
+    /// </summary>
+    private static readonly Dictionary<string, string[]> LegacyCommands = new(StringComparer.Ordinal)
+    {
+        ["powershell.exe -NoProfile -WindowStyle Hidden -Command \"Set-Clipboard -Value '%1'\""] = [CopyPathCommand],
+        ["powershell.exe -NoProfile -NoExit -Command \"Set-Location -LiteralPath '%V'\""] = [PowerShellHereCommand],
+        ["powershell.exe -NoProfile -WindowStyle Hidden -Command \"Start-Process cmd -Verb RunAs -ArgumentList '/c takeown /f \\\"%1\\\" /r /d y && icacls \\\"%1\\\" /grant *S-1-5-32-544:F /t'\""] =
+            [TakeOwnershipFileCommand, TakeOwnershipFolderCommand]
+    };
+
+    /// <summary>The 0.2.6 command lines that <see cref="MigrateLegacyCommands"/> replaces. Used by the self-test.</summary>
+    internal static IReadOnlyCollection<string> LegacyCommandLines => LegacyCommands.Keys;
 
     public IReadOnlyList<ContextMenuDefinition> Entries { get; } = BuildEntries();
 
     public Task<IReadOnlyDictionary<string, bool>> GetStateAsync(CancellationToken cancellationToken = default) =>
         Task.Run<IReadOnlyDictionary<string, bool>>(() =>
-            Entries.ToDictionary(e => e.Id, IsEnabled, StringComparer.OrdinalIgnoreCase), cancellationToken);
+        {
+            try
+            {
+                MigrateLegacyCommands();
+            }
+            catch (Exception)
+            {
+                // Reading the state must still work; the migration runs again next time.
+            }
+            return ReadState();
+        }, cancellationToken);
+
+    /// <summary>Live on/off state of every entry. Changes nothing (the self-test uses this).</summary>
+    internal IReadOnlyDictionary<string, bool> ReadState() =>
+        Entries.ToDictionary(e => e.Id, IsEnabled, StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Rewrites verbs that still hold a 0.2.6 command line with the safe version.
+    /// Returns the number of command values changed.
+    /// </summary>
+    public int MigrateLegacyCommands()
+    {
+        var changed = 0;
+        foreach (var definition in Entries.Where(e => e.Kind == ContextMenuKind.AddVerb))
+        {
+            foreach (var verb in definition.VerbKeys)
+            {
+                if (UpgradeCommand(registry, "HKCU", verb.Key, verb.Command))
+                {
+                    changed++;
+                }
+            }
+        }
+        return changed;
+    }
+
+    /// <summary>Replaces <paramref name="verbKey"/>\command when it holds the legacy form of <paramref name="safeCommand"/>.</summary>
+    internal static bool UpgradeCommand(RegistryStore registry, string hive, string verbKey, string safeCommand)
+    {
+        var commandKey = verbKey + @"\command";
+        if (!registry.TryRead(hive, commandKey, string.Empty, out var current) ||
+            !LegacyCommands.TryGetValue(current.AsText(), out var replacements) ||
+            !replacements.Contains(safeCommand, StringComparer.Ordinal))
+        {
+            return false;
+        }
+
+        registry.SetString(hive, commandKey, string.Empty, safeCommand, expand: false);
+        return true;
+    }
 
     public Task<OperationResult> SetAsync(ContextMenuDefinition definition, bool enabled, CancellationToken cancellationToken = default) =>
         Task.Run(() => Set(definition, enabled), cancellationToken);
@@ -220,7 +331,7 @@ public sealed class ContextMenuService(RegistryStore registry) : IContextMenuSer
                     ["Icon"] = "takeown.exe",
                     ["HasLUAShield"] = ""
                 },
-                TakeOwnershipCommand),
+                TakeOwnershipFileCommand),
             new ContextMenuVerbKey(
                 @"Software\Classes\Directory\shell\TakeOwnership",
                 new Dictionary<string, string>
@@ -229,7 +340,7 @@ public sealed class ContextMenuService(RegistryStore registry) : IContextMenuSer
                     ["Icon"] = "takeown.exe",
                     ["HasLUAShield"] = ""
                 },
-                TakeOwnershipCommand))
+                TakeOwnershipFolderCommand))
     ];
 
     private static ContextMenuDefinition Block(string id, string name, string description, string clsid) => new()
