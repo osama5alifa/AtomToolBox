@@ -54,7 +54,18 @@ Replaces `0.2.6`. Built from commit `7855cf7` plus uncommitted changes in 30 tra
 - MSI exit code 3010 (restart needed) counts as success.
 - Files: `Security/Authenticode.cs`, `Apps/AppInstallerService.cs`, `Application/Abstractions/MaintenanceServices.cs`, `Ui/ViewModels/Pages/BackupAppsViewModels.cs`.
 
-## 8. Version and tests
+## 8. Installer
+
+- Built as AnyCPU (was x64-only). 32-bit Windows, Windows before 10 and Windows 10 on ARM get a clear message instead of failing.
+- Global error handler and a setup log, `AtomToolBox-Setup.log` in `%TEMP%` (else `%LOCALAPPDATA%`, else next to the setup file). Every error message shows its path.
+- Administrator check at start, and only one setup can run at a time.
+- Shortcuts use the Windows shell link API (`IShellLinkW`); `WScript.Shell`, which custom Windows builds often remove, is only a fallback. Shortcut, uninstaller or registry failures become warnings; the app is still installed.
+- An existing install is renamed and restored if the new install fails; if it cannot be renamed it is replaced in place, and a locked file is named in the error. The old folder is deleted after success.
+- Installed files are verified (`AtomToolbox.exe` and `.dll`), payload paths are checked to stay inside the install folder, and "Launch AtomToolBox when setup finishes" is on by default.
+- Uninstall finds the real install folder and refuses any folder without `AtomToolbox.exe`; it also removes `Uninstall.exe` and the folder after exit. Apps & Features gets `QuietUninstallString`, `EstimatedSize` and `InstallDate`.
+- Files: `installer/AtomToolboxSetup.cs`, `build.ps1`.
+
+## 9. Version and tests
 
 - Version `0.2.7` in `Directory.Build.props`, both manifests, `build.ps1` and the installer. The app reads it from the assembly through `AppVersion`.
 - Self-test grows from 12 to 33 checks, plus 1 opt-in full check-command run (`ATOM_SELFTEST_CHECKS=1`).

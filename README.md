@@ -97,7 +97,7 @@ AppX packages and files in the Windows and user temp folders.
 
 | File | Size | SHA-256 |
 |---|---|---|
-| `AtomToolbox-Setup.exe` (0.2.7) | 62172672 bytes | `51B88AB17186369986DB86F44593F90156983E5296D54F6FF78F9932C8534A49` |
+| `AtomToolbox-Setup.exe` (0.2.7) | 62188032 bytes | `52819D9FCA843EB19523682F6EC619D15A55C01157D7E5558F45E9B4FEF35ADC` |
 
 Download it from the [v0.2.7 release](https://github.com/osama5alifa/AtomToolBox/releases/tag/v0.2.7) and compare the SHA-256 before you run it. Details: [releases/0.2.7/VERIFICATION.md](docs/releases/0.2.7/VERIFICATION.md).
 
@@ -109,5 +109,6 @@ Download it from the [v0.2.7 release](https://github.com/osama5alifa/AtomToolBox
 | A toggle shows FAILED | Read the console panel on the page. Details are in `%LOCALAPPDATA%\AtomToolBox\logs\app.log`. |
 | Restore point fails | Turn on System Protection for the system drive. |
 | SmartScreen blocks setup | Choose "More info" then "Run anyway". The file is unsigned. |
+| Setup shows an error or stops | Read `%TEMP%\AtomToolBox-Setup.log`; the error message shows its exact path. |
 | App Installer shows "installer not verified" | The downloaded file is unsigned or its signature is broken. Choose No unless you trust the file. |
 | A repair shows "Not fixed", for example "Spooler is Stopped" | The repair ran but the service still does not start. Restart Windows and run it again; see `app.log`. |

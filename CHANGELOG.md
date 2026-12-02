@@ -3,7 +3,7 @@
 ## 0.2.7 - 2026-12-02
 
 - Added: Authenticode check before App Installer runs an installer; unsigned or broken signatures need confirmation.
-- Changed: "Reset all tweaks" is now "Clear saved toggle state" and says it does not change Windows.
+- Changed: "Reset all tweaks" is now "Clear saved toggle state" and says it does not change Windows. The installer runs on any CPU, logs every step, restores the old version on failure and no longer needs Windows Script Host.
 - Fixed: context-menu entries no longer run code from file names; 64 tweaks can report their state again; service start works; History undo for startup and context-menu entries; repairs report real failures; the app starts even when its data folder cannot be created.
 - Removed: History no longer runs commands stored in `history.json`.
 

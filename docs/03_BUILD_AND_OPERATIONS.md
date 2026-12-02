@@ -101,7 +101,10 @@ UI smoke test: for each of the 23 page ids (`dashboard` … `settings`, see
 6. Record size and SHA-256 (§7) and write `docs/releases/<version>/`.
 7. Upload the installer to a GitHub release with tag `v<version>` (owner only).
 
-Installer arguments: `--uninstall`, `--dir=<path>`, `--auto`, `--quiet`.
+Installer arguments: `--uninstall`, `--dir=<path>`, `--auto` (start at once), `--quiet` (no message boxes; exit code 0 = success).
+The installer is AnyCPU on .NET Framework 4.x and logs to `%TEMP%\AtomToolBox-Setup.log` (else `%LOCALAPPDATA%`, else next to the setup file).
+
+Test the install engine without touching Program Files or the registry: load the setup with `[Reflection.Assembly]::Load` in Windows PowerShell 5.1 and call `AtomToolboxSetup.InstallEngine.Install` with an `InstallOptions` whose `TargetDirectory` and `ShortcutFolders` are temp folders and `Register` is false.
 
 ## 4. Adding things
 

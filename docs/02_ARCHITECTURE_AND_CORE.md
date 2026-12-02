@@ -15,7 +15,7 @@ The folders keep the layer boundaries.
 | UI | `src/AtomToolbox/Ui/` | WPF shell, page view models, views, themes, scrolling, transitions | All of the above |
 | Composition root | `src/AtomToolbox/Program.cs` | Elevation, single instance, builds every service by hand | All of the above |
 | Self-test | `src/AtomToolbox/SelfTest.cs` | Headless engine check (`--self-test`) | Infrastructure |
-| Installer | `installer/AtomToolboxSetup.cs` | Standalone setup and uninstaller (.NET Framework 4.x, WinForms) | None |
+| Installer | `installer/AtomToolboxSetup.cs` | Standalone setup and uninstaller (.NET Framework 4.x, WinForms, AnyCPU). `InstallEngine` does the work (extract, verify, shortcuts via `IShellLinkW`, Apps & Features entry, rollback); `SetupLog` writes `AtomToolBox-Setup.log` | None |
 | Catalog builder | `tools/Atom.CatalogBuilder/` | Turns the 0.2.0 JSON + `.bat` files into `tweaks.json` | None |
 | Licence issuer | `tools/Atom.LicenseIssuer/` | Makes RSA key pairs and licence tokens | None |
 | Resource tool | `tools/Atom.ResourceTransfer/` | Copies icon and version resources into an exe | None |

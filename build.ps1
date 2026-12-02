@@ -105,7 +105,7 @@ switch ($Task) {
         if (Test-Path -LiteralPath $setupExe) { Remove-Item -LiteralPath $setupExe -Force }
 
         Write-Host 'Compiling the standalone installer...' -ForegroundColor Cyan
-        & $csc /nologo /target:winexe /platform:x64 /optimize+ "/out:$setupExe" `
+        & $csc /nologo /target:winexe /platform:anycpu /optimize+ "/out:$setupExe" `
             "/win32icon:$root\src\Atomtoolbox\Assets\app.ico" `
             "/win32manifest:$root\installer\AtomToolboxSetup.manifest" `
             "/r:$fw\System.dll" "/r:$fw\System.Core.dll" "/r:$fw\System.Drawing.dll" `

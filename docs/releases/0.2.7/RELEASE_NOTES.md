@@ -14,10 +14,12 @@ It has no new pages; existing tweaks, tools and data files are unchanged.
 - App Installer checks the installer's digital signature and asks before running an unsigned one.
 - Settings → "Clear saved toggle state" (was "Reset all tweaks") now says it does not change Windows.
 - Service changes no longer freeze the window, and the app starts even if its data folder cannot be created.
+- A more reliable installer: works on custom Windows builds without Windows Script Host, explains when a PC cannot run AtomToolBox, writes a log (`%TEMP%\AtomToolBox-Setup.log`), restores the old version if an install fails, and can launch the app when it finishes.
 
 ## Before you install
 
-- The installer is not code-signed. SmartScreen may warn.
+- Needs 64-bit Windows 10 or 11 and an administrator account. The installer is not code-signed, so SmartScreen may warn: choose "More info", then "Run anyway".
+- If setup fails, the message shows where its log is.
 - The Network repair resets Windows Firewall to its defaults and deletes custom rules. The app now warns first.
 - Install over 0.2.6 directly. Settings, toggle state and history are kept.
 
@@ -25,4 +27,4 @@ It has no new pages; existing tweaks, tools and data files are unchanged.
 
 | File | Size | SHA-256 |
 |---|---|---|
-| `AtomToolbox-Setup.exe` | 62172672 bytes | `51B88AB17186369986DB86F44593F90156983E5296D54F6FF78F9932C8534A49` |
+| `AtomToolbox-Setup.exe` | 62188032 bytes | `52819D9FCA843EB19523682F6EC619D15A55C01157D7E5558F45E9B4FEF35ADC` |
