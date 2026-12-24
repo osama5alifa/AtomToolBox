@@ -119,16 +119,43 @@ public sealed class AsyncRelayCommand : ICommand
     public void RaiseCanExecuteChanged() => CanExecuteChanged?.Invoke(this, EventArgs.Empty);
 }
 
-/// <summary>File log for diagnostics; never throws into the UI.</summary>
+/// <summary>Runs an action once typing pauses, so a filter does not rebuild its list per key.</summary>
+public sealed class Debouncer
+{
+    private readonly System.Windows.Threading.DispatcherTimer _timer;
+
+    public Debouncer(Action action, int milliseconds = 150)
+    {
+        _timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(milliseconds) };
+        _timer.Tick += (_, _) =>
+        {
+            _timer.Stop();
+            action();
+        };
+    }
+
+    public void Trigger()
+    {
+        _timer.Stop();
+        _timer.Start();
+    }
+}
+
+/// <summary>
+/// File log for diagnostics; never throws into the UI. At 1 MB app.log becomes app.old.log and a
+/// new file starts, so the logs never use more than about 2 MB.
+/// </summary>
 public static class AppLog
 {
+    private const long MaxBytes = 1024 * 1024;
     private static readonly object Gate = new();
+    private static readonly StringBuilder Waiting = new();
 
     public static string LogDirectory { get; } = ResolveLogDirectory();
 
     private static string ResolveLogDirectory()
     {
-        var root = Environment.GetEnvironmentVariable("ATOM_DATA_ROOT");
+        var root = Atom.Toolbox.Infrastructure.SystemInfo.TestMode.Variable("ATOM_DATA_ROOT");
         if (!string.IsNullOrWhiteSpace(root))
         {
             return Path.Combine(root, "AtomToolBox", "logs");
@@ -138,37 +165,66 @@ public static class AppLog
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AtomToolBox", "logs");
     }
 
+    /// <summary>Written at once, together with the notes that still wait: the app may be about to end.</summary>
     public static void Error(string context, Exception exception)
     {
-        try
+        Add($"[{DateTimeOffset.Now:O}] {context}:{Environment.NewLine}{exception}{Environment.NewLine}");
+        Flush();
+    }
+
+    /// <summary>Written by another thread, so the window never waits for the disk.</summary>
+    public static void Info(string message)
+    {
+        if (Add($"[{DateTimeOffset.Now:O}] {message}{Environment.NewLine}"))
         {
-            Directory.CreateDirectory(LogDirectory);
-            var line = $"[{DateTimeOffset.Now:O}] {context}:{Environment.NewLine}{exception}{Environment.NewLine}";
-            lock (Gate)
-            {
-                File.AppendAllText(Path.Combine(LogDirectory, "app.log"), line);
-            }
-        }
-        catch (Exception)
-        {
-            // Logging must never crash the application.
+            _ = Task.Run(Flush);
         }
     }
 
-    public static void Info(string message)
+    /// <summary>True for the first line that waits.</summary>
+    private static bool Add(string line)
     {
-        try
+        lock (Waiting)
         {
-            Directory.CreateDirectory(LogDirectory);
-            lock (Gate)
+            Waiting.Append(line);
+            return Waiting.Length == line.Length;
+        }
+    }
+
+    public static void Flush()
+    {
+        lock (Gate)
+        {
+            string text;
+            lock (Waiting)
             {
-                File.AppendAllText(Path.Combine(LogDirectory, "app.log"),
-                    $"[{DateTimeOffset.Now:O}] {message}{Environment.NewLine}");
+                text = Waiting.ToString();
+                Waiting.Clear();
+            }
+            if (text.Length == 0)
+            {
+                return;
+            }
+            try
+            {
+                Directory.CreateDirectory(LogDirectory);
+                Append(Path.Combine(LogDirectory, "app.log"), text, MaxBytes);
+            }
+            catch (Exception)
+            {
+                // Logging must never crash the application.
             }
         }
-        catch (Exception)
+    }
+
+    internal static void Append(string file, string text, long maxBytes)
+    {
+        Atom.Toolbox.Infrastructure.Security.Links.Refuse(file, Path.GetDirectoryName(Path.GetDirectoryName(Path.GetDirectoryName(file)!)!)!);
+        var info = new FileInfo(file);
+        if (info.Exists && info.Length >= maxBytes)
         {
-            // Ignore.
+            File.Move(file, Path.ChangeExtension(file, ".old.log"), overwrite: true);
         }
+        File.AppendAllText(file, text);
     }
 }

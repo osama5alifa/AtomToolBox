@@ -30,16 +30,20 @@ namespace Atom.Toolbox.Desktop;
 internal sealed class AtomApplication : System.Windows.Application
 {
     private TimerResolutionService? _timer;
-    private TweakStateStore? _state;
     private EventWaitHandle? _activator;
     private Thread? _activationThread;
+    private readonly ErrorGate _errors = new();
+    private bool _errorOpen;
 
     public ShellViewModel Shell { get; private set; } = null!;
+    public TweakStateStore? State { get; private set; }
 
-    public void Configure()
+    /// <param name="beforeShow">For tests: runs just before the window opens.</param>
+    public void Configure(Action<Window>? beforeShow = null)
     {
         ShutdownMode = ShutdownMode.OnMainWindowClose;
         DispatcherUnhandledException += OnDispatcherUnhandledException;
+        JsonFile.Failed += (path, ex) => AppLog.Error("state-file " + Path.GetFileName(path), ex);
 
         var environment = new EnvironmentService();
         var registry = new RegistryStore();
@@ -50,12 +54,12 @@ internal sealed class AtomApplication : System.Windows.Application
         var catalog = CatalogResources.Tweaks;
         var settings = new SettingsStore(environment);
         var state = new TweakStateStore(environment);
-        _state = state;
+        State = state;
         var license = new LicenseService(environment);
         var integrity = new IntegrityService();
 
         ThemeManager.Initialize(settings.Current.Theme);
-        SmoothScroll.Enable(() => settings.Current.SmoothScrolling);
+        SmoothScroll.Enable(() => settings.Current.SmoothScrolling && Motion.Allowed);
 
         var powerPlans = new PowerPlanService(processes, new PowerPlanCatalog(), environment, registry);
         _timer = new TimerResolutionService();
@@ -65,12 +69,34 @@ internal sealed class AtomApplication : System.Windows.Application
         var startup = new StartupService(registry);
         var contextMenu = new ContextMenuService(registry);
         var history = new HistoryService(new HistoryStore(environment), catalog, executor, state, startup, contextMenu);
-        var tweaks = new TweakService(executor, state, history, license);
+        var tweaks = new TweakService(executor, state, history, license, catalog);
+        executor.ActiveTweaks = () => catalog.Pages.SelectMany(p => p.Tweaks.Where(t => state.IsOn(p.Id, t.Id)));
 
         // Verbs added by 0.2.6 and earlier can run code from a crafted file name. Rewrite them
         // at start, off the UI thread, even if the Context Menu page is never opened.
         _ = Task.Run(() =>
         {
+            try
+            {
+                foreach (var name in tweaks.RecoverUnfinished())
+                {
+                    AppLog.Info($"tweaks: '{name}' stopped half-way last time; it is shown as ON so it can be switched off");
+                }
+            }
+            catch (Exception ex)
+            {
+                AppLog.Error("tweaks-recover", ex);
+            }
+
+            try
+            {
+                CleanStart.RemoveOldTempFiles();
+            }
+            catch (Exception ex)
+            {
+                AppLog.Error("temp-cleanup", ex);
+            }
+
             try
             {
                 var migrated = contextMenu.MigrateLegacyCommands();
@@ -87,7 +113,7 @@ internal sealed class AtomApplication : System.Windows.Application
         var cleaner = new CleanerService(processes, environment, serviceHost);
         var monitor = new MonitorService(registry, environment);
         var debloat = new DebloatService(processes, new DebloatCatalog(), environment);
-        var installedApps = new InstalledAppService(processes);
+        var installedApps = new InstalledAppService(processes, environment);
         var installer = new AppInstallerService(environment);
         var backup = new BackupService(processes, environment, registry);
         var audit = new AuditService(catalog, executor, environment);
@@ -126,6 +152,7 @@ internal sealed class AtomApplication : System.Windows.Application
             pages,
             theme =>
             {
+                (MainWindow as MainWindow)?.DropHiddenPages();
                 ThemeManager.Apply(theme);
                 Shell.RefreshThemeDependentState();
                 UiTransitions.ThemePulse(MainWindow);
@@ -134,6 +161,11 @@ internal sealed class AtomApplication : System.Windows.Application
 
         var window = new MainWindow(Shell);
         MainWindow = window;
+        if (SelfTestPerf.OutputFile is { } perfOutput)
+        {
+            SelfTestPerf.Attach(window, Shell, perfOutput);
+        }
+        beforeShow?.Invoke(window);
         window.Show();
         StartActivationListener();
     }
@@ -192,21 +224,77 @@ internal sealed class AtomApplication : System.Windows.Application
 
     private void OnDispatcherUnhandledException(object sender, DispatcherUnhandledExceptionEventArgs e)
     {
-        AppLog.Error("dispatcher", e.Exception);
-        MessageBox.Show(
-            "AtomToolBox hit an unexpected error. Details were written to the log.",
-            "Atom ToolBox",
-            MessageBoxButton.OK,
-            MessageBoxImage.Error);
         e.Handled = true;
+        var answer = _errors.Next(DateTime.UtcNow);
+        if (answer != ErrorGate.Answer.Ignore)
+        {
+            AppLog.Error("dispatcher", e.Exception);
+        }
+        if (answer == ErrorGate.Answer.Show)
+        {
+            ShowError("AtomToolBox hit an unexpected error. Details were written to the log.");
+        }
+        else if (answer == ErrorGate.Answer.Close)
+        {
+            GiveUp();
+        }
+    }
+
+    private void ShowError(string text)
+    {
+        _errorOpen = true;
+        MessageBox.Show(text, "Atom ToolBox", MessageBoxButton.OK, MessageBoxImage.Error);
+        _errorOpen = false;
+    }
+
+    /// <summary>
+    /// The same error keeps coming back, so the window is of no use any more. A change that runs is
+    /// still finished first.
+    /// </summary>
+    private async void GiveUp()
+    {
+        DispatcherUnhandledException -= OnDispatcherUnhandledException;
+        DispatcherUnhandledException += (_, e) => e.Handled = true;
+        SaveState();
+        AppLog.Error("give-up", new InvalidOperationException("The same error came back without end; the app closes."));
+        RunningChanges.Closing = true;
+        MainWindow?.Hide();
+        if (!_errorOpen)
+        {
+            ShowError("AtomToolBox has to close because the same error keeps coming back. Your settings are saved, and details are in the log.");
+        }
+        await RunningChanges.Finished(TimeSpan.FromMinutes(30));
+        new Thread(() =>
+        {
+            Thread.Sleep(5000); // In case the broken window cannot even close.
+            Environment.Exit(1);
+        }) { IsBackground = true }.Start();
+        Shutdown(1);
+    }
+
+    /// <summary>Also called when the app crashes.</summary>
+    public void SaveState()
+    {
+        State?.Flush(); // Any toggle change made in the last 700 ms.
+        AppLog.Flush();
+    }
+
+    protected override void OnSessionEnding(SessionEndingCancelEventArgs e)
+    {
+        base.OnSessionEnding(e);
+        SaveState();
+        e.Cancel = RunningChanges.Any; // Windows then names this app and lets the user wait or go on.
     }
 
     protected override void OnExit(ExitEventArgs e)
     {
-        _timer?.Dispose();
-        _state?.Dispose(); // Writes any toggle change made in the last 700 ms.
-        _activator?.Dispose();
+        var activator = _activator;
         _activator = null;
+        activator?.Dispose(); // From here on a new start waits for this one to end.
+        ProcessRunner.StopAll(); // Only reading can still run here, see MainWindow.OnClosing.
+        _timer?.Dispose();
+        SaveState();
+        State?.Dispose();
         base.OnExit(e);
     }
 }
@@ -226,10 +314,10 @@ internal static class Program
 
         if (args.Any(a => a.Equals("--self-test", StringComparison.OrdinalIgnoreCase)))
         {
-            return SelfTest.RunAsync().GetAwaiter().GetResult();
+            return SelfTest.RunAsync(args.FirstOrDefault(a => a.StartsWith("--only=", StringComparison.OrdinalIgnoreCase))?[7..]).GetAwaiter().GetResult();
         }
 
-        var skipElevation = Environment.GetEnvironmentVariable("ATOM_NO_ELEVATION") == "1";
+        var skipElevation = TestMode.Variable("ATOM_NO_ELEVATION") == "1";
         if (!skipElevation && !IsElevated())
         {
             if (!RelaunchElevated())
@@ -243,11 +331,15 @@ internal static class Program
             return 0;
         }
 
-        using var mutex = new Mutex(initiallyOwned: true, MutexName, out var isFirstInstance);
-        if (!isFirstInstance)
+        using var mutex = new Mutex(initiallyOwned: false, MutexName);
+        if (!Own(mutex, TimeSpan.Zero))
         {
+            // Show the open window. If that app is just closing, wait for it and start normally.
             SignalExistingInstance();
-            return 0;
+            if (!Own(mutex, TimeSpan.FromSeconds(2)))
+            {
+                return 0;
+            }
         }
 
         try
@@ -258,8 +350,15 @@ internal static class Program
                 {
                     AppLog.Error("domain", exception);
                 }
+                (System.Windows.Application.Current as AtomApplication)?.SaveState();
+            };
+            TaskScheduler.UnobservedTaskException += (_, e) =>
+            {
+                AppLog.Error("task", e.Exception);
+                e.SetObserved();
             };
 
+            Warmup.Start();
             var application = new AtomApplication();
             application.Configure();
             return application.Run();
@@ -284,6 +383,18 @@ internal static class Program
             {
                 // The mutex was never owned (secondary instance path).
             }
+        }
+    }
+
+    private static bool Own(Mutex mutex, TimeSpan wait)
+    {
+        try
+        {
+            return mutex.WaitOne(wait);
+        }
+        catch (AbandonedMutexException)
+        {
+            return true; // The other one crashed; Windows gave the mutex to us.
         }
     }
 

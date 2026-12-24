@@ -1,7 +1,7 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-    Build, test, publish and package AtomToolBox 0.2.7.
+    Build, test, publish and package AtomToolBox 0.2.8.
 .DESCRIPTION
     Setup creates an offline, single-file installer (publish/AtomToolbox-Setup.exe) from a
     self-contained win-x64 publish. No .NET runtime is required on the target PC.
@@ -18,8 +18,9 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $project = Join-Path $root 'src\AtomToolbox\AtomToolbox.csproj'
 $dotnet = 'dotnet'
-$common = @('-p:UseSharedCompilation=false', '-p:RestoreIgnoreFailedSources=true')
-$version = '0.2.7'
+$version = '0.2.8'
+$buildDate = (Get-Date).ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
+$common = @('-p:UseSharedCompilation=false', '-p:RestoreIgnoreFailedSources=true', "-p:AtomBuildDate=$buildDate")
 
 function Invoke-DotNet {
     param([Parameter(Mandatory = $true)][string[]]$Arguments)
@@ -27,6 +28,47 @@ function Invoke-DotNet {
     & $dotnet @Arguments
     if ($LASTEXITCODE -ne 0) {
         throw "dotnet exited with code $LASTEXITCODE"
+    }
+}
+
+$csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+$fw = Split-Path -Parent $csc
+$setupReferences = @("/r:$fw\System.dll", "/r:$fw\System.Core.dll", "/r:$fw\System.Drawing.dll",
+    "/r:$fw\System.Windows.Forms.dll", "/r:$fw\System.IO.Compression.dll", "/r:$fw\System.IO.Compression.FileSystem.dll")
+
+# The version, the build date and the names Windows shows for the installer file.
+function Write-SetupInfo([string]$Path) {
+    [IO.File]::WriteAllText($Path, @"
+using System.Reflection;
+[assembly: AssemblyTitle("AtomToolBox Setup")]
+[assembly: AssemblyProduct("AtomToolBox")]
+[assembly: AssemblyCompany("Project Atom")]
+[assembly: AssemblyCopyright("Copyright (c) 2026 Project Atom")]
+[assembly: AssemblyVersion("$version.0")]
+[assembly: AssemblyFileVersion("$version.0")]
+[assembly: AssemblyInformationalVersion("$version+$buildDate")]
+"@)
+}
+
+# Compiles the installer code with a three-file payload and runs its tests in a temp folder.
+function Test-Installer {
+    $work = Join-Path ([IO.Path]::GetTempPath()) ("atom-setup-build-" + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path "$work\payload\cs" | Out-Null
+    try {
+        [IO.File]::WriteAllText("$work\payload\AtomToolbox.exe", 'new exe')
+        [IO.File]::WriteAllText("$work\payload\AtomToolbox.dll", 'new dll')
+        [IO.File]::WriteAllText("$work\payload\cs\x.resources.dll", 'new res')
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        [IO.Compression.ZipFile]::CreateFromDirectory("$work\payload", "$work\payload.zip")
+        Write-SetupInfo "$work\info.cs"
+        & $csc /nologo /target:exe /platform:anycpu /warnaserror+ /main:AtomToolboxSetup.SetupTest "/out:$work\setup-test.exe" `
+            $setupReferences "/resource:$work\payload.zip,payload.zip" `
+            "$root\installer\AtomToolboxSetup.cs" "$root\installer\AtomToolboxSetupTest.cs" "$work\info.cs"
+        if ($LASTEXITCODE -ne 0) { throw "csc exited with code $LASTEXITCODE" }
+        & "$work\setup-test.exe"
+        if ($LASTEXITCODE -ne 0) { throw "The installer tests failed." }
+    } finally {
+        Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
 
@@ -53,7 +95,9 @@ switch ($Task) {
     'Test' {
         Invoke-DotNet (@('build', $project, '-c', 'Debug', '-p:AtomNoElevation=true') + $common)
         $dll = Join-Path $root 'src\AtomToolbox\bin\Debug\net8.0-windows\AtomToolbox.dll'
-        & $dotnet $dll --self-test
+        # Throws when a check fails, so the script's exit code tells the truth.
+        Invoke-DotNet @($dll, '--self-test')
+        Test-Installer
         break
     }
 
@@ -68,8 +112,6 @@ switch ($Task) {
         $selfContained = Join-Path $root 'publish\self-contained'
         $payloadZip = Join-Path $root 'publish\payload.zip'
         $setupExe = Join-Path $root 'publish\AtomToolbox-Setup.exe'
-        $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-        $fw = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
 
         Write-Host 'Restoring the self-contained win-x64 runtime...' -ForegroundColor Cyan
         Invoke-DotNet (@('restore', $project, '-r', 'win-x64', '-p:RestoreIgnoreFailedSources=true') + $common)
@@ -105,15 +147,16 @@ switch ($Task) {
         if (Test-Path -LiteralPath $setupExe) { Remove-Item -LiteralPath $setupExe -Force }
 
         Write-Host 'Compiling the standalone installer...' -ForegroundColor Cyan
+        $info = Join-Path $root 'publish\setup-info.cs'
+        Write-SetupInfo $info
         & $csc /nologo /target:winexe /platform:anycpu /optimize+ "/out:$setupExe" `
             "/win32icon:$root\src\Atomtoolbox\Assets\app.ico" `
             "/win32manifest:$root\installer\AtomToolboxSetup.manifest" `
-            "/r:$fw\System.dll" "/r:$fw\System.Core.dll" "/r:$fw\System.Drawing.dll" `
-            "/r:$fw\System.Windows.Forms.dll" "/r:$fw\System.IO.Compression.dll" `
-            "/r:$fw\System.IO.Compression.FileSystem.dll" `
+            $setupReferences `
             "/resource:$payloadZip,payload.zip" `
-            "$root\installer\AtomToolboxSetup.cs"
+            "$root\installer\AtomToolboxSetup.cs" $info
         if ($LASTEXITCODE -ne 0) { throw "csc exited with code $LASTEXITCODE" }
+        Remove-Item -LiteralPath $info -Force
         if (-not (Test-Path -LiteralPath $setupExe)) { throw 'The installer was not created.' }
 
         Remove-Item -LiteralPath $selfContained -Recurse -Force

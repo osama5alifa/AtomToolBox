@@ -82,13 +82,14 @@
                             </StackPanel>
                         </Border>
 
-                        <ItemsControl ItemsSource="{Binding Plans}">
+                        <ItemsControl ItemsPanel="{StaticResource Rows}" ItemsSource="{Binding Plans}">
                             <ItemsControl.ItemTemplate>
                                 <DataTemplate DataType="{x:Type pages:PowerPlanRowViewModel}">
                                     <Border Style="{StaticResource PlanRow}">
                                         <Grid>
                                             <Grid.ColumnDefinitions>
                                                 <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
                                                 <ColumnDefinition Width="Auto" />
                                                 <ColumnDefinition Width="Auto" />
                                             </Grid.ColumnDefinitions>
@@ -115,6 +116,10 @@
                                                     Style="{StaticResource GhostButton}" MinWidth="96"
                                                     Command="{Binding ActivateCommand}" IsEnabled="{Binding CanActivate}"
                                                     Visibility="{Binding IsActive, Converter={StaticResource InverseBoolToVisibility}}" />
+                                            <Button Grid.Column="3" Content="DELETE" Style="{StaticResource SmallGhostButton}"
+                                                    Margin="8,0,0,0" VerticalAlignment="Center" ToolTip="Delete this imported plan"
+                                                    Command="{Binding DeleteCommand}" IsEnabled="{Binding CanDelete}"
+                                                    Visibility="{Binding ShowDelete, Converter={StaticResource BoolToVis}}" />
                                         </Grid>
                                     </Border>
                                 </DataTemplate>
@@ -137,7 +142,7 @@
                             <TextBlock Text="{Binding BundledCountText}" Style="{StaticResource Count}" Margin="0,11,0,0" />
                         </StackPanel>
                     </Border>
-                    <ItemsControl ItemsSource="{Binding BundledPlans}" Margin="16,12,16,10">
+                    <ItemsControl ItemsPanel="{StaticResource Rows}" ItemsSource="{Binding BundledPlans}" Margin="16,12,16,10">
                         <ItemsControl.ItemTemplate>
                             <DataTemplate DataType="{x:Type pages:BundledPlanRowViewModel}">
                                 <Border Style="{StaticResource PlanRow}" Padding="14,11,14,11">

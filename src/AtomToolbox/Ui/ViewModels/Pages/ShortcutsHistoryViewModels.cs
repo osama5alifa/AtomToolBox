@@ -52,6 +52,7 @@ public sealed class HistoryViewModel : PageViewModel
 {
     private readonly IHistoryService _history;
     private readonly Action<string, string?> _toast;
+    private IReadOnlyList<HistoryEntry>? _shown;
 
     public HistoryViewModel(IHistoryService history, Action<string, string?> toast)
     {
@@ -65,7 +66,10 @@ public sealed class HistoryViewModel : PageViewModel
 
     public override Task LoadAsync()
     {
-        Rebuild();
+        if (_shown is null || !_shown.SequenceEqual(_history.Entries))
+        {
+            Rebuild();
+        }
         return Task.CompletedTask;
     }
 
@@ -73,6 +77,7 @@ public sealed class HistoryViewModel : PageViewModel
     {
         Sections.Clear();
         var entries = _history.Entries;
+        _shown = entries;
         CountText = $"({entries.Count} ENTRIES)";
 
         if (entries.Count == 0)
@@ -101,7 +106,11 @@ public sealed class HistoryViewModel : PageViewModel
 
     private async Task<ActionOutcome> RevertAsync(HistoryEntry entry)
     {
-        var result = await _history.RevertAsync(entry, new Progress<string>(Console.Write));
+        if (_history.Question(entry) is { } question && !Confirm.Ask(question))
+        {
+            return new ActionOutcome(false, "CANCELLED");
+        }
+        var result = await RunningChanges.Run(entry.Name, () => _history.RevertAsync(entry, new Progress<string>(Console.Write)));
         if (!result.Ok)
         {
             _toast("REVERT FAILED", result.Error);
@@ -122,7 +131,7 @@ public sealed class HistoryViewModel : PageViewModel
         }
 
         if (System.Windows.MessageBox.Show(
-                $"Revert all {entries.Length} history entries?",
+                $"Revert all {entries.Length} history entries?\n\nThe app asks again for entries that turn off protection or have no saved earlier setting.",
                 "Atom ToolBox",
                 System.Windows.MessageBoxButton.YesNo,
                 System.Windows.MessageBoxImage.Question) != System.Windows.MessageBoxResult.Yes)
@@ -138,7 +147,13 @@ public sealed class HistoryViewModel : PageViewModel
             var failed = 0;
             foreach (var entry in entries)
             {
-                var result = await _history.RevertAsync(entry, new Progress<string>(Console.Write));
+                if (_history.Question(entry) is { } question && !Confirm.Ask(question))
+                {
+                    Console.Write($"{entry.Name}: skipped.");
+                    failed++;
+                    continue;
+                }
+                var result = await RunningChanges.Run(entry.Name, () => _history.RevertAsync(entry, new Progress<string>(Console.Write)));
                 Console.Write(result.Ok ? $"{entry.Name}: reverted." : $"{entry.Name}: {result.Error}");
                 if (!result.Ok)
                 {

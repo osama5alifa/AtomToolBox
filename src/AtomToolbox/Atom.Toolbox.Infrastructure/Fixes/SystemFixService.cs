@@ -36,13 +36,12 @@ public sealed class SystemFixService(
 
         try
         {
-            registry.SetDWord("HKLM", GraphicsPath, "TdrDelay", 10);
-            registry.SetDWord("HKLM", GraphicsPath, "DisableDynamicPstate", 1);
-            notes.Add("TDR delay and dynamic P-state updated");
+            // 0.2.7 and older wrote this value here without a way back. Windows itself never has it here.
+            registry.DeleteValue("HKLM", GraphicsPath, "DisableDynamicPstate");
         }
         catch (Exception ex)
         {
-            notes.Add("Graphics policy: " + ex.Message);
+            notes.Add("Graphics setting: " + ex.Message);
         }
 
         try
@@ -53,26 +52,26 @@ public sealed class SystemFixService(
                 services.SetStartup("DispBrokerDesktopSvc", "automatic");
                 services.Start("DispBrokerDesktopSvc");
             }, cancellationToken).ConfigureAwait(true);
-            notes.Add("Display broker running");
         }
         catch (Exception ex)
         {
             notes.Add("Display broker: " + ex.Message);
         }
 
-        var count = PersistCurrentDisplayModes();
-        if (count > 0)
-        {
-            notes.Add("Saved the current mode for " + count + " display" + (count == 1 ? "" : "s"));
-        }
-        else
-        {
-            notes.Add("Could not read an active display mode");
-        }
+        var (saved, total) = PersistCurrentDisplayModes();
+        return DisplayResult(saved, total, notes);
+    }
 
-        var ok = count > 0;
-        return ok
-            ? FixResult.Success("Display mode saved. Restart if it still drops to 60 Hz.")
+    internal static FixResult DisplayResult(int saved, int total, List<string> notes)
+    {
+        if (saved < total || total == 0)
+        {
+            notes.Insert(0, total == 0
+                ? "Could not read an active display mode"
+                : $"Windows saved the current mode for only {saved} of {total} displays");
+        }
+        return notes.Count == 0
+            ? FixResult.Success($"Saved the current mode for {saved} display{(saved == 1 ? "" : "s")}. Restart if Windows still drops to 60 Hz.")
             : FixResult.Fail(string.Join(". ", notes));
     }
 
@@ -81,33 +80,43 @@ public sealed class SystemFixService(
     {
         ["search"] = WithChecks(SearchScript, running: ["WSearch"]),
         ["bluetooth"] = WithChecks(BluetoothScript, running: ["bthserv"]),
-        ["nvidia"] = WithChecks(NvidiaScript, running: ["NVDisplay.ContainerLocalSystem"]),
-        ["network"] = WithChecks(NetworkScript, running: ["Dhcp", "Dnscache"]),
+        ["nvidia"] = WithChecks(NvidiaScript, running: ["NVDisplay.ContainerLocalSystem"],
+            extra: "if (-not (Get-Service -Name '*NVDisplay*' -ErrorAction SilentlyContinue)) { $problems += 'No NVIDIA display service was found' }"),
+        ["network"] = WithChecks(NetworkScript, running: ["Dhcp", "Dnscache"],
+            extra: "if ($winsock -ne 0) { $problems += 'Winsock was not reset' }; if ($firewall -ne 0) { $problems += 'the firewall was not reset' }"),
         ["pagefile"] = PageFileScript,
-        ["windowsupdate"] = WithChecks(WindowsUpdateScript, notDisabled: ["wuauserv", "bits", "cryptsvc"]),
-        ["wmi"] = WithChecks(WmiScript, running: ["Winmgmt"]),
-        ["store"] = WithChecks(StoreScript, notDisabled: ["AppXSvc", "ClipSVC", "InstallService"]),
+        ["windowsupdate"] = WithChecks(WindowsUpdateScript, notDisabled: ["wuauserv", "bits", "cryptsvc", "UsoSvc"]),
+        ["wmi"] = WithChecks(WmiScript, running: ["Winmgmt"],
+            extra: "& winmgmt.exe /verifyrepository | Out-Null; if ($LASTEXITCODE -ne 0) { $problems += 'the WMI repository is still inconsistent' }"),
+        ["store"] = WithChecks(StoreScript, notDisabled: ["AppXSvc", "ClipSVC", "InstallService", "dosvc"]),
         ["audio"] = WithChecks(AudioScript, running: ["AudioEndpointBuilder", "Audiosrv"]),
         ["print"] = WithChecks(PrintScript, running: ["Spooler"]),
-        ["shell"] = WithChecks(ShellScript,
-            extra: "if (-not (Get-Process -Name explorer -ErrorAction SilentlyContinue)) { $problems += 'Explorer is not running' }"),
-        ["security"] = WithChecks(SecurityScript, running: ["wscsvc"]),
+        ["shell"] = WithChecks(ShellScript, running: ["FontCache"]),
+        ["security"] = WithChecks(SecurityScript, running: ["wscsvc"],
+            extra: "$mpState = Get-MpComputerStatus -ErrorAction SilentlyContinue; if (-not $mpState.RealTimeProtectionEnabled) { $problems += 'Defender real-time protection is still off (normal when another antivirus is active)' }"),
         ["time"] = WithChecks(TimeScript, running: ["W32Time"]),
-        ["devices"] = WithChecks(DevicesScript, running: ["PlugPlay"]),
+        ["devices"] = WithChecks(DevicesScript, running: ["PlugPlay"],
+            extra: "$left = @(Get-PnpDevice -PresentOnly -Status Error -ErrorAction SilentlyContinue).Count; if ($left -gt 0) { $problems += \"$left device(s) still report an error; they may need a driver\" }"),
         ["gaming"] = WithChecks(GamingScript, notDisabled: ["XblAuthManager", "XblGameSave", "XboxNetApiSvc", "GamingServices"])
     };
 
-    public Task<FixResult> RepairSearchAsync(CancellationToken cancellationToken = default) =>
-        RunScriptAsync(Scripts["search"], "Search services restarted and the search packages re-registered.", cancellationToken);
+    public async Task<FixResult> RepairSearchAsync(CancellationToken cancellationToken = default)
+    {
+        await DeleteUserCachesAsync(["SearchHost", "SearchApp", "SearchUI"],
+            (@"Packages\MicrosoftWindows.Client.CBS_cw5n1h2txyewy\LocalState\Search", "*"),
+            (@"Packages\Microsoft.Windows.Search_cw5n1h2txyewy\LocalState", "*")).ConfigureAwait(false);
+        return await RunScriptAsync(Scripts["search"], "Windows Search is running again. The index rebuilds in the background.", cancellationToken, restartExplorer: true)
+            .ConfigureAwait(false);
+    }
 
     public Task<FixResult> RepairBluetoothAsync(CancellationToken cancellationToken = default) =>
-        RunScriptAsync(Scripts["bluetooth"], "Bluetooth services and devices re-enabled. Restart if the radio is still missing.", cancellationToken);
+        RunScriptAsync(Scripts["bluetooth"], "The Bluetooth service is running. Restart if the radio is still missing.", cancellationToken);
 
     public Task<FixResult> RepairNvidiaAsync(CancellationToken cancellationToken = default) =>
-        RunScriptAsync(Scripts["nvidia"], "NVIDIA services restarted and the Control Panel package refreshed.", cancellationToken);
+        RunScriptAsync(Scripts["nvidia"], "The NVIDIA display service is running. Open the NVIDIA Control Panel to check it.", cancellationToken);
 
     public Task<FixResult> ResetNetworkAsync(CancellationToken cancellationToken = default) =>
-        RunScriptAsync(Scripts["network"], "Network adapters enabled, TCP/IP stack and firewall reset. Restart Windows.", cancellationToken);
+        RunScriptAsync(Scripts["network"], "Network and firewall reset. Restart Windows. Enter your own fixed IP address or DNS servers again if you used them.", cancellationToken);
 
     public Task<FixResult> EnablePageFileAsync(CancellationToken cancellationToken = default) =>
         RunScriptAsync(Scripts["pagefile"], "Automatic managed page file enabled. Restart Windows.", cancellationToken);
@@ -118,8 +127,6 @@ public sealed class SystemFixService(
         {
             registry.DeleteValue("HKLM", @"SOFTWARE\Policies\Microsoft\Windows\AppPrivacy", "LetAppsAccessMicrophone");
             registry.DeleteValue("HKCU", @"SOFTWARE\Policies\Microsoft\Windows\AppPrivacy", "LetAppsAccessMicrophone");
-            registry.SetString("HKCU", @"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone",
-                "Value", "Allow", expand: false);
             environment.OpenShortcut("ms-settings:privacy-microphone");
             return Task.FromResult(FixResult.Success("Microphone policy cleared. Turn on access in the Settings page that opened."));
         }
@@ -130,34 +137,100 @@ public sealed class SystemFixService(
     }
 
     public Task<FixResult> RepairWindowsUpdateAsync(CancellationToken cancellationToken = default) =>
-        RunScriptAsync(Scripts["windowsupdate"], "Windows Update cache and services reset. Check for updates again.", cancellationToken);
+        RunScriptAsync(Scripts["windowsupdate"], "Windows Update was reset and its services are enabled. Check for updates again.", cancellationToken);
 
     public Task<FixResult> RepairWmiAsync(CancellationToken cancellationToken = default) =>
-        RunScriptAsync(Scripts["wmi"], "WMI repository checked and the service restarted.", cancellationToken);
+        RunScriptAsync(Scripts["wmi"], "The WMI repository is consistent and its service is running.", cancellationToken);
 
-    public Task<FixResult> RepairStoreAsync(CancellationToken cancellationToken = default) =>
-        RunScriptAsync(Scripts["store"], "Microsoft Store services reset and the Store package refreshed.", cancellationToken);
+    public async Task<FixResult> RepairStoreAsync(CancellationToken cancellationToken = default)
+    {
+        await DeleteUserCachesAsync(["WinStore.App"],
+            (@"Packages\Microsoft.WindowsStore_8wekyb3d8bbwe\LocalCache", "*"),
+            (@"Packages\Microsoft.WindowsStore_8wekyb3d8bbwe\AC\INetCache", "*")).ConfigureAwait(false);
+        var result = await RunScriptAsync(Scripts["store"], "The Store services are enabled and its cache is cleared. Open the Store to check it.", cancellationToken)
+            .ConfigureAwait(false);
+        if (result.Ok)
+        {
+            environment.OpenPath(Path.Combine(Environment.SystemDirectory, "WSReset.exe"));
+        }
+        return result;
+    }
 
     public Task<FixResult> RepairAudioAsync(CancellationToken cancellationToken = default) =>
-        RunScriptAsync(Scripts["audio"], "Audio services restarted and audio devices re-enabled.", cancellationToken);
+        RunScriptAsync(Scripts["audio"], "The Windows audio services were restarted and are running.", cancellationToken);
 
     public Task<FixResult> RepairPrintAsync(CancellationToken cancellationToken = default) =>
-        RunScriptAsync(Scripts["print"], "Print Spooler restarted and the spool folder cleared.", cancellationToken);
+        RunScriptAsync(Scripts["print"], "The Print Spooler is running and the waiting print jobs were cleared.", cancellationToken);
 
-    public Task<FixResult> RepairShellAsync(CancellationToken cancellationToken = default) =>
-        RunScriptAsync(Scripts["shell"], "Explorer restarted and the icon, thumbnail and shell caches rebuilt.", cancellationToken);
+    public async Task<FixResult> RepairShellAsync(CancellationToken cancellationToken = default)
+    {
+        await DeleteUserCachesAsync(["explorer"],
+            (@"Microsoft\Windows\Explorer", "iconcache*"),
+            (@"Microsoft\Windows\Explorer", "thumbcache*")).ConfigureAwait(false);
+        return await RunScriptAsync(Scripts["shell"], "Explorer was restarted. Windows builds the icon and thumbnail caches again as you browse.", cancellationToken, restartExplorer: true)
+            .ConfigureAwait(false);
+    }
 
-    public Task<FixResult> RepairSecurityAsync(CancellationToken cancellationToken = default) =>
-        RunScriptAsync(Scripts["security"], "Windows Security services started and protection policies cleared.", cancellationToken);
+    public async Task<FixResult> RepairSecurityAsync(CancellationToken cancellationToken = default)
+    {
+        var result = await RunScriptAsync(Scripts["security"], "Security Center is running and Defender real-time protection is on.", cancellationToken)
+            .ConfigureAwait(false);
+        environment.OpenShortcut("windowsdefender://");
+        return result;
+    }
 
     public Task<FixResult> RepairTimeAsync(CancellationToken cancellationToken = default) =>
-        RunScriptAsync(Scripts["time"], "Windows Time service restarted and the clock resynchronized.", cancellationToken);
+        RunScriptAsync(Scripts["time"], "The clock was synchronized with a time server.", cancellationToken);
 
     public Task<FixResult> RepairDevicesAsync(CancellationToken cancellationToken = default) =>
-        RunScriptAsync(Scripts["devices"], "Device tree rescanned and error devices re-enabled.", cancellationToken);
+        RunScriptAsync(Scripts["devices"], "Devices were scanned again. No connected device reports an error.", cancellationToken);
 
     public Task<FixResult> RepairGamingAsync(CancellationToken cancellationToken = default) =>
-        RunScriptAsync(Scripts["gaming"], "Xbox and Gaming Services restored. Restart if a game still cannot sign in.", cancellationToken);
+        RunScriptAsync(Scripts["gaming"], "The Xbox services are enabled again. Restart if a game still cannot sign in.", cancellationToken);
+
+    /// <summary>
+    /// Caches below %LOCALAPPDATA%, deleted with the user's own rights. Any program can turn a folder
+    /// there into a link; the scripts of 0.2.7 would have deleted the link's target as administrator.
+    /// Files in use are skipped.
+    /// </summary>
+    private Task DeleteUserCachesAsync(string[] end, params (string Folder, string Pattern)[] caches) => Task.Run(() =>
+    {
+        var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        try
+        {
+            UserRights.Run(environment.IsElevated, () =>
+            {
+                foreach (var process in end.SelectMany(System.Diagnostics.Process.GetProcessesByName))
+                {
+                    using (process)
+                    {
+                        try
+                        {
+                            process.Kill();
+                            process.WaitForExit(2000);
+                        }
+                        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
+                        {
+                            // Already closed, or not the user's own.
+                        }
+                    }
+                }
+                foreach (var (folder, pattern) in caches)
+                {
+                    // Only whole cache folders are emptied with their subfolders.
+                    Maintenance.CleanerService.DeleteContents(Path.Combine(local, folder), recursive: pattern == "*", pattern);
+                }
+                if (end.Contains("explorer"))
+                {
+                    File.Delete(Path.Combine(local, "IconCache.db")); // The icon cache of older Windows versions.
+                }
+            });
+        }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException or IOException or UnauthorizedAccessException)
+        {
+            // The caches are only one part of the repair.
+        }
+    });
 
     /// <summary>
     /// Replaces the script's final <c>exit 0</c> with a check, so a repair reports failure when its
@@ -204,7 +277,7 @@ public sealed class SystemFixService(
         {
             return FixResult.Fail("DISM timed out. Restart Windows and run the component repair again.");
         }
-        if (!dism.Ok)
+        if (!dism.Ok && dism.ExitCode != 3010)
         {
             return FixResult.Fail(Clip("DISM failed: " + dism.Combined));
         }
@@ -222,13 +295,18 @@ public sealed class SystemFixService(
             return FixResult.Fail(Clip("SFC failed: " + sfc.Combined));
         }
 
-        return FixResult.Success("Component store repaired and system files verified. Restart Windows.");
+        return FixResult.Success("DISM and SFC finished without an error code. Restart Windows. Details: C:\\Windows\\Logs\\CBS\\CBS.log");
     }
 
-    private async Task<FixResult> RunScriptAsync(string script, string success, CancellationToken cancellationToken)
+    private async Task<FixResult> RunScriptAsync(string script, string success, CancellationToken cancellationToken, bool restartExplorer = false)
     {
         var result = await processes.RunAsync(
             PowerShell.Command(script, TimeSpan.FromMinutes(5)), cancellationToken).ConfigureAwait(false);
+        if (restartExplorer)
+        {
+            // Not from the script: Explorer would inherit the script's fixed variables and pass them to every program.
+            environment.RestartExplorer();
+        }
 
         if (result.TimedOut)
         {
@@ -254,9 +332,10 @@ public sealed class SystemFixService(
         return text.Length <= 220 ? text : text[..220] + "...";
     }
 
-    private int PersistCurrentDisplayModes()
+    private static (int Saved, int Total) PersistCurrentDisplayModes()
     {
-        var count = 0;
+        var saved = 0;
+        var total = 0;
         for (uint index = 0; ; index++)
         {
             var device = new DisplayDevice { cb = Marshal.SizeOf<DisplayDevice>() };
@@ -271,6 +350,7 @@ public sealed class SystemFixService(
             }
 
             var mode = new DevMode { dmSize = (short)Marshal.SizeOf<DevMode>() };
+            total++;
             if (!EnumDisplaySettings(device.DeviceName, -1, ref mode))
             {
                 continue;
@@ -278,26 +358,59 @@ public sealed class SystemFixService(
 
             // Passing the current mode back with CDS_UPDATEREGISTRY persists the
             // refresh rate Windows is using instead of hard-coding a monitor mode.
-            ChangeDisplaySettingsEx(device.DeviceName, ref mode, IntPtr.Zero, 0x1, IntPtr.Zero);
-            count++;
+            // 0 = saved, 1 = saved and Windows wants a restart.
+            if (ChangeDisplaySettingsEx(device.DeviceName, ref mode, IntPtr.Zero, 0x1, IntPtr.Zero) is 0 or 1)
+            {
+                saved++;
+            }
         }
 
-        return count;
+        return (saved, total);
     }
 
+    // The Microsoft "reset Windows Update components" procedure: stop the stack and wait for it,
+    // rename (not delete) the caches so locked files cannot stop the reset, clear the BITS queue,
+    // restore the default service permissions and start types, reset the WinHTTP proxy, re-enable
+    // the update tasks and trigger a new scan.
     private const string WindowsUpdateScript = """
         $ErrorActionPreference = 'SilentlyContinue'
-        foreach ($name in @('wuauserv','bits','cryptsvc','msiserver','TrustedInstaller')) {
-            Stop-Service -Name $name -Force
+        $stack = @('wuauserv','bits','cryptsvc','msiserver','UsoSvc','dosvc','TrustedInstaller')
+        foreach ($name in $stack) { Stop-Service -Name $name -Force -NoWait }
+        foreach ($name in $stack) {
+            $s = Get-Service -Name $name
+            for ($i = 0; $s -and $i -lt 40 -and $s.Status -ne 'Stopped'; $i++) { Start-Sleep -Milliseconds 500; $s.Refresh() }
         }
-        Remove-Item -Path "$env:windir\SoftwareDistribution\*" -Recurse -Force
-        Remove-Item -Path "$env:windir\System32\catroot2\*" -Recurse -Force
+        Get-Process -Name wuauclt,usoclient,MoUsoCoreWorker -ErrorAction SilentlyContinue | Stop-Process -Force
+        foreach ($dir in @("$env:windir\SoftwareDistribution", "$env:windir\System32\catroot2")) {
+            if (Test-Path -LiteralPath "$dir.atom.bak") { Remove-Item -LiteralPath "$dir.atom.bak" -Recurse -Force }
+            if (Test-Path -LiteralPath $dir) {
+                Rename-Item -LiteralPath $dir -NewName ((Split-Path $dir -Leaf) + '.atom.bak') -Force
+                if (Test-Path -LiteralPath $dir) { Remove-Item -Path "$dir\*" -Recurse -Force }
+            }
+        }
+        Remove-Item -Path "$env:ALLUSERSPROFILE\Application Data\Microsoft\Network\Downloader\qmgr*.dat" -Force
+        Remove-Item -Path "$env:ALLUSERSPROFILE\Microsoft\Network\Downloader\qmgr*.dat" -Force
+        & sc.exe sdset bits 'D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)(A;;CCLCSWLOCRRC;;;AU)(A;;CCLCSWRPWPDTLOCRRC;;;PU)' | Out-Null
+        & sc.exe sdset wuauserv 'D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)(A;;CCLCSWLOCRRC;;;AU)(A;;CCLCSWRPWPDTLOCRRC;;;PU)' | Out-Null
         Remove-Item -LiteralPath 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate' -Recurse -Force
-        Remove-Item -LiteralPath 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU' -Recurse -Force
-        foreach ($name in @('wuauserv','bits','cryptsvc','msiserver')) {
-            Set-Service -Name $name -StartupType Automatic
-            Start-Service -Name $name
+        Remove-Item -LiteralPath 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization' -Recurse -Force
+        # Windows defaults: 2 = automatic, 3 = manual. Written to the registry because some of these
+        # services refuse Set-Service even for administrators.
+        $defaults = @{ wuauserv = 3; bits = 3; cryptsvc = 2; msiserver = 3; UsoSvc = 2; dosvc = 2; WaaSMedicSvc = 3; TrustedInstaller = 3 }
+        foreach ($name in $defaults.Keys) {
+            $key = 'HKLM:\SYSTEM\CurrentControlSet\Services\' + $name
+            if (Test-Path -LiteralPath $key) { Set-ItemProperty -LiteralPath $key -Name Start -Value $defaults[$name] -Type DWord }
         }
+        & netsh.exe winhttp reset proxy | Out-Null
+        foreach ($dll in @('atl.dll','urlmon.dll','mshtml.dll','jscript.dll','vbscript.dll','msxml3.dll','msxml6.dll','wuapi.dll','wuaueng.dll','wups.dll','wups2.dll','qmgr.dll','qmgrprxy.dll','wucltux.dll','wuwebv.dll')) {
+            $path = Join-Path "$env:windir\System32" $dll
+            if (Test-Path -LiteralPath $path) { & regsvr32.exe /s $path }
+        }
+        Get-ScheduledTask -TaskPath '\Microsoft\Windows\WindowsUpdate\' -ErrorAction SilentlyContinue | Enable-ScheduledTask | Out-Null
+        Get-ScheduledTask -TaskPath '\Microsoft\Windows\UpdateOrchestrator\' -ErrorAction SilentlyContinue | Enable-ScheduledTask | Out-Null
+        foreach ($name in @('cryptsvc','bits','wuauserv','UsoSvc','dosvc')) { Start-Service -Name $name }
+        if (Test-Path -LiteralPath "$env:windir\System32\UsoClient.exe") { Start-Process -FilePath "$env:windir\System32\UsoClient.exe" -ArgumentList 'StartScan' -WindowStyle Hidden }
+        else { & wuauclt.exe /resetauthorization /detectnow }
         exit 0
         """;
 
@@ -309,34 +422,59 @@ public sealed class SystemFixService(
         }
         Set-Service -Name Winmgmt -StartupType Automatic
         Restart-Service -Name Winmgmt -Force
+        & winmgmt.exe /resyncperf | Out-Null
+        & lodctr.exe /R | Out-Null
         exit 0
         """;
 
+    // Store downloads need Delivery Optimization, BITS and Windows Update as well as the AppX
+    // services; debloat scripts often disable those, so they are restored to their defaults.
     private const string StoreScript = """
         $ErrorActionPreference = 'SilentlyContinue'
-        foreach ($name in @('AppXSvc','ClipSVC','InstallService','LicenseManager','TokenBroker')) {
-            Set-Service -Name $name -StartupType Automatic
-            Start-Service -Name $name
+        $defaults = @{ AppXSvc = 3; ClipSVC = 3; InstallService = 3; LicenseManager = 3; TokenBroker = 3; dosvc = 2; bits = 3; wuauserv = 3; StorSvc = 3 }
+        foreach ($name in $defaults.Keys) {
+            $key = 'HKLM:\SYSTEM\CurrentControlSet\Services\' + $name
+            if ((Test-Path -LiteralPath $key) -and (Get-ItemProperty -LiteralPath $key).Start -eq 4) {
+                Set-ItemProperty -LiteralPath $key -Name Start -Value $defaults[$name] -Type DWord
+            }
         }
-        Get-AppxPackage -AllUsers *WindowsStore* | ForEach-Object {
-            Add-AppxPackage -DisableDevelopmentMode -Register (Join-Path $_.InstallLocation 'AppXManifest.xml') -ErrorAction SilentlyContinue
+        foreach ($name in @('AppXSvc','ClipSVC','InstallService','LicenseManager','TokenBroker','dosvc','bits')) { Start-Service -Name $name }
+        foreach ($name in @('RemoveWindowsStore','DisableStoreApps','RequirePrivateStoreOnly','AutoDownload')) {
+            Remove-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Policies\Microsoft\WindowsStore' -Name $name -Force
+            Remove-ItemProperty -LiteralPath 'HKCU:\SOFTWARE\Policies\Microsoft\WindowsStore' -Name $name -Force
+        }
+        foreach ($pkg in @('Microsoft.WindowsStore','Microsoft.StorePurchaseApp','Microsoft.DesktopAppInstaller','Microsoft.Services.Store.Engagement')) {
+            Get-AppxPackage -AllUsers -Name $pkg | ForEach-Object {
+                Add-AppxPackage -DisableDevelopmentMode -Register (Join-Path $_.InstallLocation 'AppXManifest.xml') -ErrorAction SilentlyContinue
+            }
         }
         if (Get-Command Reset-AppxPackage -ErrorAction SilentlyContinue) {
-            Get-AppxPackage *WindowsStore* | Reset-AppxPackage
+            Get-AppxPackage -Name Microsoft.WindowsStore | Reset-AppxPackage
         }
-        Start-Process wsreset.exe -ArgumentList '-i'
+        # -i reinstalls the Store when it is missing (Windows 11). The app starts plain wsreset, which clears the
+        # cache, through Explorer: it looks up what to open in the user's part of the registry.
+        if (-not (Get-AppxPackage -AllUsers -Name Microsoft.WindowsStore)) { Start-Process wsreset.exe -ArgumentList '-i' }
         exit 0
         """;
 
+    // A stuck audio graph needs a real restart (Audiosrv depends on AudioEndpointBuilder), not
+    // only a start. Vendor services are restarted after the Windows ones.
     private const string AudioScript = """
         $ErrorActionPreference = 'SilentlyContinue'
-        Set-Service -Name AudioEndpointBuilder -StartupType Automatic
-        Set-Service -Name Audiosrv -StartupType Automatic
+        foreach ($name in @('AudioEndpointBuilder','Audiosrv','MMCSS')) {
+            $key = 'HKLM:\SYSTEM\CurrentControlSet\Services\' + $name
+            if (Test-Path -LiteralPath $key) { Set-ItemProperty -LiteralPath $key -Name Start -Value 2 -Type DWord }
+        }
+        Get-Process -Name audiodg -ErrorAction SilentlyContinue | Stop-Process -Force
+        Stop-Service -Name Audiosrv -Force
+        Restart-Service -Name AudioEndpointBuilder -Force
         Start-Service -Name AudioEndpointBuilder
         Start-Service -Name Audiosrv
         Get-PnpDevice -Class AudioEndpoint -Status Error | Enable-PnpDevice -Confirm:$false
         Get-PnpDevice -Class Media -Status Error | Enable-PnpDevice -Confirm:$false
-        Get-Service RtkAudUService,RTKAudioService -ErrorAction SilentlyContinue | Start-Service
+        Get-PnpDevice -Class AudioProcessingObject -Status Error | Enable-PnpDevice -Confirm:$false
+        Get-Service -Name RtkAudUService,RTKAudioService,'Realtek Audio Universal Service',NahimicService,WavesSysSvc,'Dolby DAX API Service' -ErrorAction SilentlyContinue |
+            Where-Object { $_.StartType -ne 'Disabled' } | Restart-Service -Force
         & pnputil.exe /scan-devices | Out-Null
         exit 0
         """;
@@ -355,10 +493,6 @@ public sealed class SystemFixService(
 
     private const string ShellScript = """
         $ErrorActionPreference = 'SilentlyContinue'
-        Stop-Process -Name explorer -Force
-        $cache = "$env:LOCALAPPDATA\Microsoft\Windows\Explorer"
-        Remove-Item -Path "$cache\iconcache*" -Force
-        Remove-Item -Path "$cache\thumbcache*" -Force
         Stop-Service -Name FontCache -Force
         Remove-Item -Path "$env:windir\ServiceProfiles\LocalService\AppData\Local\FontCache\*" -Recurse -Force
         Start-Service -Name FontCache
@@ -368,32 +502,52 @@ public sealed class SystemFixService(
             }
         }
         & ie4uinit.exe -show
-        Start-Process explorer.exe
         exit 0
         """;
 
     private const string SecurityScript = """
         $ErrorActionPreference = 'SilentlyContinue'
-        foreach ($name in @('WinDefend','SecurityHealthService','wscsvc','MDCoreSvc','Sense')) {
+        foreach ($name in @('WinDefend','SecurityHealthService','wscsvc','MDCoreSvc')) {
             Set-Service -Name $name -StartupType Automatic
             Start-Service -Name $name
         }
-        Remove-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Policies\Microsoft\Windows Defender' -Name DisableAntiSpyware -Force
-        Remove-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Policies\Microsoft\Windows Defender' -Name DisableAntiVirus -Force
-        Set-MpPreference -DisableRealtimeMonitoring $false
-        Get-AppxPackage -AllUsers Microsoft.SecHealthUI | ForEach-Object {
+        $policy = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows Defender'
+        foreach ($name in @('DisableAntiSpyware','DisableAntiVirus','DisableRoutinelyTakingAction','ServiceKeepAlive')) {
+            Remove-ItemProperty -LiteralPath $policy -Name $name -Force
+        }
+        foreach ($name in @('DisableRealtimeMonitoring','DisableBehaviorMonitoring','DisableOnAccessProtection','DisableScanOnRealtimeEnable','DisableIOAVProtection')) {
+            Remove-ItemProperty -LiteralPath "$policy\Real-Time Protection" -Name $name -Force
+        }
+        Remove-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Policies\Microsoft\Windows Defender Security Center\Systray' -Name HideSystray -Force
+        Set-MpPreference -DisableRealtimeMonitoring $false -DisableBehaviorMonitoring $false -DisableIOAVProtection $false
+        # The Security app is Microsoft.Windows.SecHealthUI on Windows 10/11 (0.2.7 looked for the wrong name).
+        Get-AppxPackage -AllUsers | Where-Object { $_.Name -in @('Microsoft.Windows.SecHealthUI','Microsoft.SecHealthUI') } | ForEach-Object {
             Add-AppxPackage -DisableDevelopmentMode -Register (Join-Path $_.InstallLocation 'AppXManifest.xml') -ErrorAction SilentlyContinue
         }
-        Start-Process 'windowsdefender://'
+        $mp = "$env:ProgramFiles\Windows Defender\MpCmdRun.exe"
+        if (Test-Path -LiteralPath $mp) { Start-Process -FilePath $mp -ArgumentList '-SignatureUpdate' -WindowStyle Hidden }
         exit 0
         """;
 
     private const string TimeScript = """
         $ErrorActionPreference = 'SilentlyContinue'
+        $peers = 'time.windows.com,0x9 time.cloudflare.com,0x9 pool.ntp.org,0x9'
         Set-Service -Name W32Time -StartupType Automatic
         Start-Service -Name W32Time
-        & w32tm.exe /config /manualpeerlist:"time.windows.com,0x9" /syncfromflags:manual /update
-        & w32tm.exe /resync /force
+        & w32tm.exe /config /manualpeerlist:$peers /syncfromflags:manual /reliable:no /update | Out-Null
+        & w32tm.exe /resync /force | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            # A broken W32Time configuration: re-register the service and try again.
+            Stop-Service -Name W32Time -Force
+            & w32tm.exe /unregister | Out-Null
+            & w32tm.exe /register | Out-Null
+            Set-Service -Name W32Time -StartupType Automatic
+            Start-Service -Name W32Time
+            & w32tm.exe /config /manualpeerlist:$peers /syncfromflags:manual /reliable:no /update | Out-Null
+            Start-Sleep -Seconds 2
+            & w32tm.exe /resync /force | Out-Null
+            if ($LASTEXITCODE -ne 0) { Write-Output 'The clock could not reach a time server. Check the network and try again.'; exit 1 }
+        }
         exit 0
         """;
 
@@ -427,17 +581,13 @@ public sealed class SystemFixService(
         $ErrorActionPreference = 'SilentlyContinue'
         Remove-Item -LiteralPath 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Search' -Recurse -Force
         Remove-Item -LiteralPath 'HKCU:\SOFTWARE\Policies\Microsoft\Windows\Windows Search' -Recurse -Force
-        Remove-Item -LiteralPath 'HKLM:\SOFTWARE\Microsoft\PolicyManager\default\Search' -Recurse -Force
-        Set-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Search' -Name 'SearchboxTaskbarMode' -Value 1 -Type DWord
-        Set-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Search' -Name 'BingSearchEnabled' -Value 0 -Type DWord
-        Set-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Search' -Name 'AllowSearchToUseLocation' -Value 0 -Type DWord
         Set-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows Search' -Name 'SetupCompletedSuccessfully' -Value 0 -Type DWord
         Set-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\BackgroundAccessApplications' -Name 'GlobalUserDisabled' -Value 0 -Type DWord
         Remove-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\AppPrivacy' -Name 'LetAppsRunInBackground' -Force
         foreach ($exe in @('SearchHost.exe','SearchApp.exe','SearchUI.exe','SearchIndexer.exe','SearchProtocolHost.exe','SearchFilterHost.exe')) {
             Remove-Item -LiteralPath ('HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\' + $exe) -Recurse -Force
         }
-        Set-Service -Name WSearch -StartupType Automatic
+        & sc.exe config WSearch start= delayed-auto | Out-Null
         Set-Service -Name CDPSvc -StartupType Automatic
         Enable-ScheduledTask -TaskName 'Windows Search' -TaskPath '\Microsoft\Windows\Windows Search\' | Out-Null
         Enable-ScheduledTask -TaskName 'MsCtfMonitor' -TaskPath '\Microsoft\Windows\TextServicesFramework\' | Out-Null
@@ -445,8 +595,6 @@ public sealed class SystemFixService(
         Get-Process SearchHost,SearchApp,SearchUI,SearchIndexer -ErrorAction SilentlyContinue | Stop-Process -Force
         Remove-Item -LiteralPath "$env:ProgramData\Microsoft\Search\Data\Applications\Windows\Windows.edb" -Force
         Remove-Item -LiteralPath "$env:ProgramData\Microsoft\Search\Data\Applications\Windows\Windows.db" -Force
-        Remove-Item -LiteralPath "$env:LOCALAPPDATA\Packages\MicrosoftWindows.Client.CBS_cw5n1h2txyewy\LocalState\Search" -Recurse -Force
-        Remove-Item -LiteralPath "$env:LOCALAPPDATA\Packages\Microsoft.Windows.Search_cw5n1h2txyewy\LocalState" -Recurse -Force
         icacls "$env:ProgramData\Microsoft\Search" /reset /T /C /Q | Out-Null
         foreach ($pkg in @('Microsoft.Windows.Search','MicrosoftWindows.Client.CBS','Microsoft.Windows.ShellExperienceHost')) {
             Get-AppxPackage -AllUsers -Name $pkg | ForEach-Object {
@@ -455,8 +603,6 @@ public sealed class SystemFixService(
         }
         Start-Service -Name CDPSvc
         Start-Service -Name WSearch
-        Stop-Process -Name explorer -Force
-        Start-Process explorer.exe
         exit 0
         """;
 
@@ -545,11 +691,26 @@ public sealed class SystemFixService(
         Start-Service -Name WlanSvc
         netsh wlan set autoconfig enabled=yes interface=* | Out-Null
         netsh winsock reset | Out-Null
+        $winsock = $LASTEXITCODE
         netsh int ip reset | Out-Null
         netsh interface ipv4 reset | Out-Null
         netsh interface ipv6 reset | Out-Null
+        netsh winhttp reset proxy | Out-Null
+        netsh int tcp set global autotuninglevel=normal | Out-Null
+        netsh int tcp set heuristics disabled | Out-Null
+        Set-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings' -Name ProxyEnable -Value 0 -Type DWord
+        foreach ($name in @('Dhcp','Dnscache','NlaSvc','netprofm','nsi')) {
+            $key = 'HKLM:\SYSTEM\CurrentControlSet\Services\' + $name
+            if ((Test-Path -LiteralPath $key) -and (Get-ItemProperty -LiteralPath $key).Start -eq 4) {
+                Set-ItemProperty -LiteralPath $key -Name Start -Value 2 -Type DWord
+            }
+        }
         ipconfig /flushdns | Out-Null
+        ipconfig /registerdns | Out-Null
+        arp -d * 2>$null | Out-Null
+        nbtstat -R 2>$null | Out-Null
         netsh advfirewall reset | Out-Null
+        $firewall = $LASTEXITCODE
         Get-Service Dhcp,Dnscache,NlaSvc | Restart-Service -Force
         exit 0
         """;
@@ -561,6 +722,7 @@ public sealed class SystemFixService(
             if (-not $computer.AutomaticManagedPagefile) {
                 Set-CimInstance -InputObject $computer -Property @{ AutomaticManagedPagefile = $true }
             }
+            if (-not (Get-CimInstance -ClassName Win32_ComputerSystem).AutomaticManagedPagefile) { throw 'Windows did not accept the setting.' }
             exit 0
         } catch {
             Write-Error $_

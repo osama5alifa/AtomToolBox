@@ -9,15 +9,21 @@ public sealed class TweakDefinition
     public bool RequiresAdmin { get; init; }
     public IReadOnlyList<TweakAction> Apply { get; init; } = Array.Empty<TweakAction>();
     public IReadOnlyList<TweakAction> Revert { get; init; } = Array.Empty<TweakAction>();
+
+    /// <summary>Set when the tweak turns off protection. The app shows it and asks before applying.</summary>
+    public string? Warning { get; init; }
+
+    /// <summary>What switching the tweak off does not bring back.</summary>
+    public string? UndoNote { get; init; }
+
     /// <summary>PowerShell check command from the catalog key "check". Exit code 0 means the tweak is on.</summary>
     public string? Check { get; init; }
 
     /// <summary>
-    /// Registry-only tweaks are verified natively by reading back every value that was written.
-    /// Anything else falls back to the legacy PowerShell check command.
+    /// Registry-only tweaks are verified by reading back every value that was written.
     /// </summary>
     public bool SupportsNativeVerification =>
-        Apply.Count > 0 && Apply.All(a => a.Kind is TweakActionKinds.Registry or TweakActionKinds.RegistryDelete);
+        Apply.Count > 0 && Apply.All(a => a.Kind is TweakActionKinds.Registry or TweakActionKinds.RegistryDelete && a.Path?.Contains('*') != true);
 }
 
 public sealed class TweakPage

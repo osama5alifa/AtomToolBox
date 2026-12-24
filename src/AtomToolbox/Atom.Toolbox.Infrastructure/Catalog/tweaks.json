@@ -11,7 +11,7 @@
         {
           "id": "disable_telemetry",
           "name": "DISABLE TELEMETRY",
-          "description": "Disables Windows telemetry and diagnostic data collection.",
+          "description": "Sets Windows diagnostic data to the lowest level and stops the DiagTrack service. Home and Pro still send the data Microsoft requires.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -44,20 +44,28 @@
           ],
           "revert": [
             {
-              "kind": "registry",
+              "kind": "registry-delete",
+              "hive": "HKLM",
+              "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\DataCollection",
+              "name": "AllowTelemetry"
+            },
+            {
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "Software\\Policies\\Microsoft\\Windows\\DataCollection",
-              "name": "AllowTelemetry",
-              "type": "dword",
-              "value": "3"
+              "name": "AllowTelemetry"
             },
             {
               "kind": "service",
               "service": "DiagTrack",
               "startup": "automatic"
+            },
+            {
+              "kind": "service",
+              "service": "DiagTrack",
+              "control": "start"
             }
-          ],
-          "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKLM:\\Software\\Policies\\Microsoft\\Windows\\DataCollection' -Name 'AllowTelemetry' -ErrorAction Stop).AllowTelemetry; if ($v -eq 0) { exit 0 } else { exit 1 } } catch { exit 1 }\""
+          ]
         },
         {
           "id": "disable_actioncenter",
@@ -103,12 +111,10 @@
           ],
           "revert": [
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKCU",
               "path": "Software\\Microsoft\\Windows\\CurrentVersion\\BackgroundAccessApplications",
-              "name": "GlobalUserDisabled",
-              "type": "dword",
-              "value": "0"
+              "name": "GlobalUserDisabled"
             }
           ],
           "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\BackgroundAccessApplications' -Name 'GlobalUserDisabled' -ErrorAction Stop).GlobalUserDisabled; if ($v -eq 1) { exit 0 } else { exit 1 } } catch { exit 1 }\""
@@ -116,7 +122,7 @@
         {
           "id": "disable_cortana",
           "name": "DISABLE CORTANA",
-          "description": "Disables Cortana and search assistant.",
+          "description": "Turns off Cortana by policy. Windows search still works.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -140,6 +146,12 @@
           "revert": [
             {
               "kind": "registry-delete",
+              "hive": "HKCU",
+              "path": "Software\\Microsoft\\Personalization\\Settings",
+              "name": "AcceptedPrivacyPolicy"
+            },
+            {
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "Software\\Policies\\Microsoft\\Windows\\Windows Search",
               "name": "AllowCortana"
@@ -150,7 +162,8 @@
         {
           "id": "disable_defender",
           "name": "DISABLE DEFENDER",
-          "description": "Disables Windows Defender anti-spyware and real-time protection.",
+          "description": "Writes the policies that turn off Defender virus protection. Windows ignores them while Tamper Protection is on.",
+          "warning": "This turns off Microsoft Defender virus protection. Without another antivirus, malware is no longer blocked. Windows ignores this setting while Tamper Protection is on.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -219,6 +232,7 @@
           "id": "disable_firewall",
           "name": "DISABLE FIREWALL",
           "description": "Disables the Windows Defender Firewall on all profiles.",
+          "warning": "This turns off the Windows firewall for all networks. Other devices and programs can then reach this PC directly.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -246,13 +260,12 @@
                 "on"
               ]
             }
-          ],
-          "check": "powershell -NoProfile -Command \"try { $p = Get-NetFirewallProfile -ErrorAction Stop; if (($p | Where-Object { $_.Enabled -eq $true }).Count -eq 0) { exit 0 } else { exit 1 } } catch { exit 1 }\""
+          ]
         },
         {
           "id": "disable_hibernate",
           "name": "DISABLE HIBERNATE",
-          "description": "Disables hibernation and removes the hiberfil.",
+          "description": "Turns off hibernation and deletes hiberfil.sys. Fast Startup stops working too.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -272,8 +285,7 @@
                 "on"
               ]
             }
-          ],
-          "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Power' -Name 'HibernateEnabled' -ErrorAction Stop).HibernateEnabled; if ($v -eq 0) { exit 0 } else { exit 1 } } catch { exit 1 }\""
+          ]
         },
         {
           "id": "disable_hidden",
@@ -322,7 +334,8 @@
         {
           "id": "disable_remote",
           "name": "DISABLE REMOTE",
-          "description": "Disables Remote Desktop and terminal server connections.",
+          "description": "Turns off incoming Remote Desktop connections.",
+          "undoNote": "Remote Desktop is off in a normal Windows, so there is no usual setting to go back to. If you need it, turn it on in Settings > System > Remote Desktop.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -335,22 +348,14 @@
               "value": "1"
             }
           ],
-          "revert": [
-            {
-              "kind": "registry",
-              "hive": "HKLM",
-              "path": "System\\CurrentControlSet\\Control\\Terminal Server",
-              "name": "fDenyTSConnections",
-              "type": "dword",
-              "value": "0"
-            }
-          ],
+          "revert": [],
           "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKLM:\\System\\CurrentControlSet\\Control\\Terminal Server' -Name 'fDenyTSConnections' -ErrorAction Stop).fDenyTSConnections; if ($v -eq 1) { exit 0 } else { exit 1 } } catch { exit 1 }\""
         },
         {
           "id": "disable_restore",
           "name": "DISABLE RESTORE",
-          "description": "Disables System Restore to save disk space.",
+          "description": "Turns off System Restore. New restore points are no longer made.",
+          "warning": "This turns off System Restore. You can then no longer go back to a restore point if something breaks.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -365,12 +370,10 @@
           ],
           "revert": [
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "Software\\Policies\\Microsoft\\Windows NT\\SystemRestore",
-              "name": "DisableSR",
-              "type": "dword",
-              "value": "0"
+              "name": "DisableSR"
             }
           ],
           "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKLM:\\Software\\Policies\\Microsoft\\Windows NT\\SystemRestore' -Name 'DisableSR' -ErrorAction Stop).DisableSR; if ($v -eq 1) { exit 0 } else { exit 1 } } catch { exit 1 }\""
@@ -397,20 +400,19 @@
             {
               "kind": "service",
               "service": "WSearch",
-              "startup": "automatic"
+              "startup": "delayed"
             },
             {
               "kind": "service",
               "service": "WSearch",
               "control": "start"
             }
-          ],
-          "check": "powershell -NoProfile -Command \"try { $s = Get-Service -Name 'WSearch' -ErrorAction Stop; if ($s.StartType -eq 'Disabled') { exit 0 } else { exit 1 } } catch { exit 1 }\""
+          ]
         },
         {
           "id": "disable_sleep",
           "name": "DISABLE SLEEP",
-          "description": "Disables sleep and standby timeouts on AC power.",
+          "description": "Turns off sleep and hibernation while the PC is on AC power.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -452,16 +454,23 @@
               "arguments": [
                 "/change",
                 "hibernate-timeout-ac",
-                "60"
+                "0"
+              ]
+            },
+            {
+              "kind": "powercfg",
+              "arguments": [
+                "/h",
+                "on"
               ]
             }
-          ],
-          "check": "powershell -NoProfile -Command \"try { $out = powercfg /query SCHEME_CURRENT SUB_SLEEP STANDBYIDLE; if ($out -match 'Current AC Power Setting Index: 0x00000000') { exit 0 } else { exit 1 } } catch { exit 1 }\""
+          ]
         },
         {
           "id": "disable_storeauto",
           "name": "DISABLE STOREAUTO",
           "description": "Disables automatic Microsoft Store app updates.",
+          "warning": "Microsoft Store apps then no longer get updates by themselves, and that includes security fixes.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -476,12 +485,10 @@
           ],
           "revert": [
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "Software\\Policies\\Microsoft\\WindowsStore",
-              "name": "AutoDownload",
-              "type": "dword",
-              "value": "0"
+              "name": "AutoDownload"
             }
           ],
           "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKLM:\\Software\\Policies\\Microsoft\\WindowsStore' -Name 'AutoDownload' -ErrorAction Stop).AutoDownload; if ($v -eq 2) { exit 0 } else { exit 1 } } catch { exit 1 }\""
@@ -528,20 +535,19 @@
             {
               "kind": "service",
               "service": "XboxGipSvc",
-              "startup": "automatic"
+              "startup": "manual"
             },
             {
               "kind": "service",
               "service": "XblAuthManager",
-              "startup": "automatic"
+              "startup": "manual"
             },
             {
               "kind": "service",
               "service": "XboxNetApiSvc",
-              "startup": "automatic"
+              "startup": "manual"
             }
-          ],
-          "check": "powershell -NoProfile -Command \"try { $s = Get-Service -Name 'XboxGipSvc' -ErrorAction Stop; if ($s.StartType -eq 'Disabled') { exit 0 } else { exit 1 } } catch { exit 1 }\""
+          ]
         },
         {
           "id": "high_performance",
@@ -566,13 +572,12 @@
                 "381b4222-f694-41f0-9685-ff5bb260df2e"
               ]
             }
-          ],
-          "check": "powershell -NoProfile -Command \"try { $out = powercfg /getactivescheme; if ($out -match '8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c') { exit 0 } else { exit 1 } } catch { exit 1 }\""
+          ]
         },
         {
           "id": "disable_cstates",
           "name": "DISABLE CSTATES",
-          "description": "Disables CPU C-states for maximum performance.",
+          "description": "Keeps all CPU cores active (no core parking) in the High Performance plan on AC power. This is the usual Windows setting for that plan. It does not turn off C-states.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -605,7 +610,7 @@
                 "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c",
                 "SUB_PROCESSOR",
                 "CPMINCORES",
-                "0"
+                "100"
               ]
             },
             {
@@ -618,13 +623,12 @@
                 "100"
               ]
             }
-          ],
-          "check": "powershell -NoProfile -Command \"$out = powercfg /qh 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c SUB_PROCESSOR 0cc5b647-c1df-4637-891a-dec35c318583 2>&1; if ($out -match 'Current AC Power Setting Index: 0x00000064') { exit 0 } else { exit 1 }\""
+          ]
         },
         {
           "id": "processor_priority",
           "name": "PROCESSOR PRIORITY",
-          "description": "Sets processor scheduling to prioritize foreground programs.",
+          "description": "Uses the normal Windows scheduling, which puts the program in front first.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -652,7 +656,7 @@
         {
           "id": "disable_core_parking",
           "name": "DISABLE CORE PARKING",
-          "description": "Disables CPU core parking for consistent performance.",
+          "description": "Keeps all CPU cores active on AC power. Uses more power.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -682,7 +686,7 @@
                 "SCHEME_CURRENT",
                 "SUB_PROCESSOR",
                 "CPMINCORES",
-                "5"
+                "10"
               ]
             },
             {
@@ -692,13 +696,12 @@
                 "SCHEME_CURRENT"
               ]
             }
-          ],
-          "check": "powershell -NoProfile -Command \"$out = powercfg /qh SCHEME_CURRENT SUB_PROCESSOR 0cc5b647-c1df-4637-891a-dec35c318583 2>&1; if ($out -match 'Current AC Power Setting Index: 0x00000064') { exit 0 } else { exit 1 }\""
+          ]
         },
         {
           "id": "disable_boost",
           "name": "DISABLE BOOST",
-          "description": "Disables CPU turbo boost for stable clocks.",
+          "description": "Turns off CPU boost on AC power. The CPU stays cooler but is slower under load.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -728,7 +731,7 @@
                 "SCHEME_CURRENT",
                 "SUB_PROCESSOR",
                 "PERFBOOSTMODE",
-                "1"
+                "2"
               ]
             },
             {
@@ -738,13 +741,12 @@
                 "SCHEME_CURRENT"
               ]
             }
-          ],
-          "check": "powershell -NoProfile -Command \"$out = powercfg /qh SCHEME_CURRENT SUB_PROCESSOR be337238-0d82-4146-a960-4f3749d470c7 2>&1; if ($out -match 'Current AC Power Setting Index: 0x00000000') { exit 0 } else { exit 1 }\""
+          ]
         },
         {
           "id": "disable_cooling",
           "name": "DISABLE COOLING",
-          "description": "Disables active processor cooling policy.",
+          "description": "Uses active cooling on AC power: the fan speeds up before the CPU slows down. This is the usual Windows setting.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -774,7 +776,7 @@
                 "SCHEME_CURRENT",
                 "SUB_PROCESSOR",
                 "SYSCOOLPOL",
-                "0"
+                "1"
               ]
             },
             {
@@ -784,13 +786,12 @@
                 "SCHEME_CURRENT"
               ]
             }
-          ],
-          "check": "powershell -NoProfile -Command \"try { $out = powercfg /query SCHEME_CURRENT SUB_PROCESSOR SYSCOOLPOL; if ($out -match 'Current AC Power Setting Index: 0x00000001') { exit 0 } else { exit 1 } } catch { exit 1 }\""
+          ]
         },
         {
           "id": "disable_hetero",
           "name": "DISABLE HETERO",
-          "description": "Disables heterogeneous CPU scheduling.",
+          "description": "Writes HeteroScheduling = 0, a setting for CPUs with fast and slow cores. Microsoft does not document it, so its effect is not confirmed.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -816,7 +817,7 @@
         {
           "id": "disable_idle",
           "name": "DISABLE IDLE",
-          "description": "Disables CPU idle states for reduced latency.",
+          "description": "Stops the CPU from entering idle states on AC power. The PC gets hotter and uses much more power.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -856,13 +857,12 @@
                 "SCHEME_CURRENT"
               ]
             }
-          ],
-          "check": "powershell -NoProfile -Command \"$out = powercfg /qh SCHEME_CURRENT SUB_PROCESSOR 5d76a2ca-e8c0-402f-a133-2158492d58ad 2>&1; if ($out -match 'Current AC Power Setting Index: 0x00000001') { exit 0 } else { exit 1 }\""
+          ]
         },
         {
           "id": "disable_maxstate",
           "name": "DISABLE MAXSTATE",
-          "description": "Sets CPU maximum throttle state to 100%.",
+          "description": "Lets the CPU use its full speed (100%). This is the usual Windows setting.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -902,13 +902,12 @@
                 "SCHEME_CURRENT"
               ]
             }
-          ],
-          "check": "powershell -NoProfile -Command \"try { $out = powercfg /query SCHEME_CURRENT SUB_PROCESSOR PROCTHROTTLEMAX; if ($out -match 'Current AC Power Setting Index: 0x00000064') { exit 0 } else { exit 1 } } catch { exit 1 }\""
+          ]
         },
         {
           "id": "disable_minstate",
           "name": "DISABLE MINSTATE",
-          "description": "Sets CPU minimum throttle state to 100%.",
+          "description": "Keeps the CPU at 100% minimum speed on AC power. Uses more power and makes more heat.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -948,13 +947,13 @@
                 "SCHEME_CURRENT"
               ]
             }
-          ],
-          "check": "powershell -NoProfile -Command \"try { $out = powercfg /query SCHEME_CURRENT SUB_PROCESSOR PROCTHROTTLEMIN; if ($out -match 'Current AC Power Setting Index: 0x00000064') { exit 0 } else { exit 1 } } catch { exit 1 }\""
+          ]
         },
         {
           "id": "disable_mitigations",
           "name": "DISABLE MITIGATIONS",
-          "description": "Disables Spectre and Meltdown CPU mitigations.",
+          "description": "Turns off the protection against the Spectre and Meltdown CPU flaws. The PC becomes less secure. Needs a restart.",
+          "warning": "This turns off the Windows protection against the Spectre and Meltdown processor flaws. Harmful programs or web pages can then read data they should not see.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -977,20 +976,16 @@
           ],
           "revert": [
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "System\\CurrentControlSet\\Control\\Session Manager\\Memory Management",
-              "name": "FeatureSettingsOverride",
-              "type": "dword",
-              "value": "0"
+              "name": "FeatureSettingsOverride"
             },
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "System\\CurrentControlSet\\Control\\Session Manager\\Memory Management",
-              "name": "FeatureSettingsOverrideMask",
-              "type": "dword",
-              "value": "3"
+              "name": "FeatureSettingsOverrideMask"
             }
           ],
           "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKLM:\\System\\CurrentControlSet\\Control\\Session Manager\\Memory Management' -Name 'FeatureSettingsOverride' -ErrorAction Stop).FeatureSettingsOverride; if ($v -eq 3) { exit 0 } else { exit 1 } } catch { exit 1 }\""
@@ -1013,12 +1008,10 @@
           ],
           "revert": [
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "System\\CurrentControlSet\\Control\\Power\\PowerThrottling",
-              "name": "PowerThrottlingOff",
-              "type": "dword",
-              "value": "0"
+              "name": "PowerThrottlingOff"
             }
           ],
           "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKLM:\\System\\CurrentControlSet\\Control\\Power\\PowerThrottling' -Name 'PowerThrottlingOff' -ErrorAction Stop).PowerThrottlingOff; if ($v -eq 1) { exit 0 } else { exit 1 } } catch { exit 1 }\""
@@ -1026,7 +1019,8 @@
         {
           "id": "disable_virt",
           "name": "DISABLE VIRT",
-          "description": "Disables virtualization-based security.",
+          "description": "Turns off virtualization-based security. The PC becomes less secure. Needs a restart.",
+          "warning": "This turns off virtualization-based security, which protects the Windows core and sign-in data from malware. Some games and work accounts need it.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -1041,12 +1035,10 @@
           ],
           "revert": [
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "System\\CurrentControlSet\\Control\\DeviceGuard",
-              "name": "EnableVirtualizationBasedSecurity",
-              "type": "dword",
-              "value": "1"
+              "name": "EnableVirtualizationBasedSecurity"
             }
           ],
           "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKLM:\\System\\CurrentControlSet\\Control\\DeviceGuard' -Name 'EnableVirtualizationBasedSecurity' -ErrorAction Stop).EnableVirtualizationBasedSecurity; if ($v -eq 0) { exit 0 } else { exit 1 } } catch { exit 1 }\""
@@ -1054,7 +1046,8 @@
         {
           "id": "disable_sechealth",
           "name": "DISABLE SECHEALTH",
-          "description": "Disables the Windows Security Health service.",
+          "description": "Tries to turn off the Windows Security service. Windows normally refuses this.",
+          "warning": "This tries to turn off the Windows Security service, which reports virus and firewall problems. Windows normally refuses this change.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -1080,8 +1073,7 @@
               "service": "SecurityHealthService",
               "control": "start"
             }
-          ],
-          "check": "powershell -NoProfile -Command \"try { $s = Get-Service -Name 'SecurityHealthService' -ErrorAction Stop; if ($s.StartType -eq 'Disabled') { exit 0 } else { exit 1 } } catch { exit 1 }\""
+          ]
         },
         {
           "id": "disable_speech",
@@ -1129,12 +1121,10 @@
           ],
           "revert": [
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKCU",
               "path": "Software\\Policies\\Microsoft\\Windows\\WindowsCopilot",
-              "name": "TurnOffWindowsCopilot",
-              "type": "dword",
-              "value": "0"
+              "name": "TurnOffWindowsCopilot"
             }
           ],
           "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKCU:\\Software\\Policies\\Microsoft\\Windows\\WindowsCopilot' -Name 'TurnOffWindowsCopilot' -ErrorAction Stop).TurnOffWindowsCopilot; if ($v -eq 1) { exit 0 } else { exit 1 } } catch { exit 1 }\""
@@ -1149,7 +1139,7 @@
             {
               "kind": "registry",
               "hive": "HKLM",
-              "path": "SOFTWARE\\Policies\\Microsoft\\Windows\\Windows AI",
+              "path": "SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsAI",
               "name": "DisableAIDataAnalysis",
               "type": "dword",
               "value": "1"
@@ -1157,15 +1147,18 @@
           ],
           "revert": [
             {
-              "kind": "registry",
+              "kind": "registry-delete",
+              "hive": "HKLM",
+              "path": "SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsAI",
+              "name": "DisableAIDataAnalysis"
+            },
+            {
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "SOFTWARE\\Policies\\Microsoft\\Windows\\Windows AI",
-              "name": "DisableAIDataAnalysis",
-              "type": "dword",
-              "value": "0"
+              "name": "DisableAIDataAnalysis"
             }
-          ],
-          "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\Windows AI' -Name 'DisableAIDataAnalysis' -ErrorAction Stop).DisableAIDataAnalysis; if ($v -eq 1) { exit 0 } else { exit 1 } } catch { exit 1 }\""
+          ]
         },
         {
           "id": "disable_widgets_win11",
@@ -1185,12 +1178,10 @@
           ],
           "revert": [
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "Software\\Policies\\Microsoft\\Dsh",
-              "name": "AllowNewsAndInterests",
-              "type": "dword",
-              "value": "1"
+              "name": "AllowNewsAndInterests"
             }
           ],
           "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKLM:\\Software\\Policies\\Microsoft\\Dsh' -Name 'AllowNewsAndInterests' -ErrorAction Stop).AllowNewsAndInterests; if ($v -eq 0) { exit 0 } else { exit 1 } } catch { exit 1 }\""
@@ -1213,12 +1204,10 @@
           ],
           "revert": [
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "Software\\Policies\\Microsoft\\Edge",
-              "name": "BackgroundModeEnabled",
-              "type": "dword",
-              "value": "1"
+              "name": "BackgroundModeEnabled"
             }
           ],
           "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKLM:\\Software\\Policies\\Microsoft\\Edge' -Name 'BackgroundModeEnabled' -ErrorAction Stop).BackgroundModeEnabled; if ($v -eq 0) { exit 0 } else { exit 1 } } catch { exit 1 }\""
@@ -1226,14 +1215,14 @@
         {
           "id": "disable_onedrive_win11",
           "name": "DISABLE ONEDRIVE WIN11",
-          "description": "Disables OneDrive sync via registry.",
+          "description": "Stops OneDrive from syncing files, by policy.",
           "defaultState": false,
-          "requiresAdmin": false,
+          "requiresAdmin": true,
           "apply": [
             {
               "kind": "registry",
-              "hive": "HKCU",
-              "path": "Software\\Microsoft\\OneDrive",
+              "hive": "HKLM",
+              "path": "Software\\Policies\\Microsoft\\Windows\\OneDrive",
               "name": "DisableFileSyncNGSC",
               "type": "dword",
               "value": "1"
@@ -1241,26 +1230,32 @@
           ],
           "revert": [
             {
-              "kind": "registry",
+              "kind": "registry-delete",
+              "hive": "HKLM",
+              "path": "Software\\Policies\\Microsoft\\Windows\\OneDrive",
+              "name": "DisableFileSyncNGSC"
+            },
+            {
+              "kind": "registry-delete",
               "hive": "HKCU",
               "path": "Software\\Microsoft\\OneDrive",
-              "name": "DisableFileSyncNGSC",
-              "type": "dword",
-              "value": "0"
+              "name": "DisableFileSyncNGSC"
             }
-          ],
-          "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\OneDrive' -Name 'DisableFileSyncNGSC' -ErrorAction Stop).DisableFileSyncNGSC; if ($v -eq 1) { exit 0 } else { exit 1 } } catch { exit 1 }\""
+          ]
         },
         {
           "id": "remove_teams",
           "name": "REMOVE TEAMS",
           "description": "Removes the Microsoft Teams app package.",
+          "warning": "This removes Microsoft Teams from your Windows account. AtomToolBox cannot bring it back.",
+          "undoNote": "Microsoft Teams does not come back by itself. Install it again from the Microsoft Store.",
           "defaultState": false,
           "requiresAdmin": false,
           "apply": [
             {
               "kind": "powershell",
-              "script": "Get-AppxPackage *Teams* | Remove-AppxPackage"
+              "script": "function Fail($m) { [Console]::Error.WriteLine($m); exit 1 }; $found = @(Get-AppxPackage '*Teams*'); if ($found.Count -eq 0) { Fail 'Microsoft Teams was not found on this account, so nothing was removed.' }; foreach ($p in $found) { try { Remove-AppxPackage -Package $p.PackageFullName -ErrorAction Stop } catch { Fail $_.Exception.Message } }; if (Get-AppxPackage '*Teams*') { Fail 'Microsoft Teams is still installed.' }",
+              "touches": []
             }
           ],
           "revert": [],
@@ -1270,12 +1265,15 @@
           "id": "remove_phone_link",
           "name": "REMOVE PHONE LINK",
           "description": "Removes the Phone Link (Your Phone) app package.",
+          "warning": "This removes Phone Link from your Windows account. AtomToolBox cannot bring it back.",
+          "undoNote": "Phone Link does not come back by itself. Install it again from the Microsoft Store.",
           "defaultState": false,
           "requiresAdmin": false,
           "apply": [
             {
               "kind": "powershell",
-              "script": "Get-AppxPackage *YourPhone* | Remove-AppxPackage"
+              "script": "function Fail($m) { [Console]::Error.WriteLine($m); exit 1 }; $found = @(Get-AppxPackage '*YourPhone*'); if ($found.Count -eq 0) { Fail 'Phone Link was not found on this account, so nothing was removed.' }; foreach ($p in $found) { try { Remove-AppxPackage -Package $p.PackageFullName -ErrorAction Stop } catch { Fail $_.Exception.Message } }; if (Get-AppxPackage '*YourPhone*') { Fail 'Phone Link is still installed.' }",
+              "touches": []
             }
           ],
           "revert": [],
@@ -1312,7 +1310,7 @@
         {
           "id": "disable_suggested_content",
           "name": "DISABLE SUGGESTED CONTENT",
-          "description": "Disables suggested content and tips in Settings.",
+          "description": "Turns off one kind of tips and suggestions from Windows.",
           "defaultState": false,
           "requiresAdmin": false,
           "apply": [
@@ -1340,7 +1338,7 @@
         {
           "id": "disable_stickers",
           "name": "DISABLE STICKERS",
-          "description": "Disables desktop stickers feature.",
+          "description": "Writes the setting that turns off desktop stickers.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -1355,12 +1353,10 @@
           ],
           "revert": [
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "SOFTWARE\\Microsoft\\PolicyManager\\current\\device\\Stickers",
-              "name": "EnableStickers",
-              "type": "dword",
-              "value": "1"
+              "name": "EnableStickers"
             }
           ],
           "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKLM:\\SOFTWARE\\Microsoft\\PolicyManager\\current\\device\\Stickers' -Name 'EnableStickers' -ErrorAction Stop).EnableStickers; if ($v -eq 0) { exit 0 } else { exit 1 } } catch { exit 1 }\""
@@ -1368,7 +1364,7 @@
         {
           "id": "disable_tabs_explorer",
           "name": "DISABLE TABS EXPLORER",
-          "description": "Disables tabs in File Explorer and uses separate windows.",
+          "description": "Opens File Explorer windows in separate processes. It does not remove the tabs.",
           "defaultState": false,
           "requiresAdmin": false,
           "apply": [
@@ -1411,12 +1407,10 @@
           ],
           "revert": [
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "Software\\Policies\\Microsoft\\Windows\\Windows Chat",
-              "name": "ChatIcon",
-              "type": "dword",
-              "value": "1"
+              "name": "ChatIcon"
             }
           ],
           "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKLM:\\Software\\Policies\\Microsoft\\Windows\\Windows Chat' -Name 'ChatIcon' -ErrorAction Stop).ChatIcon; if ($v -eq 3) { exit 0 } else { exit 1 } } catch { exit 1 }\""
@@ -1425,12 +1419,15 @@
           "id": "remove_dev_home",
           "name": "REMOVE DEV HOME",
           "description": "Removes the Dev Home application package.",
+          "warning": "This removes Dev Home from your Windows account. AtomToolBox cannot bring it back.",
+          "undoNote": "Dev Home does not come back by itself. Install it again from the Microsoft Store.",
           "defaultState": false,
           "requiresAdmin": false,
           "apply": [
             {
               "kind": "powershell",
-              "script": "Get-AppxPackage *DevHome* | Remove-AppxPackage"
+              "script": "function Fail($m) { [Console]::Error.WriteLine($m); exit 1 }; $found = @(Get-AppxPackage '*DevHome*'); if ($found.Count -eq 0) { Fail 'Dev Home was not found on this account, so nothing was removed.' }; foreach ($p in $found) { try { Remove-AppxPackage -Package $p.PackageFullName -ErrorAction Stop } catch { Fail $_.Exception.Message } }; if (Get-AppxPackage '*DevHome*') { Fail 'Dev Home is still installed.' }",
+              "touches": []
             }
           ],
           "revert": [],
@@ -1439,7 +1436,7 @@
         {
           "id": "disable_co_creator",
           "name": "DISABLE CO CREATOR",
-          "description": "Disables Windows Co-Creator and Paint AI features.",
+          "description": "Turns off one kind of suggested content from Windows. It does not remove the AI features of Paint.",
           "defaultState": false,
           "requiresAdmin": false,
           "apply": [
@@ -1607,7 +1604,7 @@
         {
           "id": "disable_animations",
           "name": "DISABLE ANIMATIONS",
-          "description": "Turns off window minimize/maximize animations and taskbar thumbnail previews.",
+          "description": "Turns off the minimize, maximize and taskbar animations.",
           "defaultState": false,
           "requiresAdmin": false,
           "apply": [
@@ -1679,7 +1676,7 @@
         {
           "id": "disable_shadows",
           "name": "DISABLE WINDOW SHADOWS",
-          "description": "Removes drop shadows beneath application windows and dialog boxes.",
+          "description": "Writes VisualFXSetting = 2 under Explorer\\Advanced. It is not confirmed that this removes window shadows.",
           "defaultState": false,
           "requiresAdmin": false,
           "apply": [
@@ -1694,12 +1691,10 @@
           ],
           "revert": [
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKCU",
               "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
-              "name": "VisualFXSetting",
-              "type": "dword",
-              "value": "1"
+              "name": "VisualFXSetting"
             }
           ],
           "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced' -Name 'VisualFXSetting' -ErrorAction Stop).'VisualFXSetting'; if ($v -eq 2) { exit 0 } else { exit 1 } } catch { exit 1 }\""
@@ -1707,7 +1702,7 @@
         {
           "id": "disable_snap",
           "name": "DISABLE WINDOW SNAP",
-          "description": "Disables automatic window snapping, docking, and tiling behavior.",
+          "description": "Turns off the suggestions that Snap shows after you snap a window.",
           "defaultState": false,
           "requiresAdmin": false,
           "apply": [
@@ -1751,7 +1746,7 @@
         {
           "id": "performance_mode",
           "name": "PERFORMANCE MODE",
-          "description": "Adjusts system visual settings for maximum performance over appearance.",
+          "description": "Selects 'Adjust for best performance' in the visual effects options. Single effects may need a new sign-in.",
           "defaultState": false,
           "requiresAdmin": false,
           "apply": [
@@ -1779,7 +1774,7 @@
         {
           "id": "disable_thumb_preview",
           "name": "DISABLE THUMBNAIL PREVIEW",
-          "description": "Disables taskbar thumbnail previews when hovering over running applications.",
+          "description": "Delays the taskbar previews by 30 seconds, so you practically never see them.",
           "defaultState": false,
           "requiresAdmin": false,
           "apply": [
@@ -1835,7 +1830,7 @@
         {
           "id": "disable_menu_anim",
           "name": "DISABLE MENU ANIMATIONS",
-          "description": "Turns off fade and slide animations for context menus and dropdowns.",
+          "description": "Opens menus at once instead of after 0.4 seconds.",
           "defaultState": false,
           "requiresAdmin": false,
           "apply": [
@@ -1863,7 +1858,7 @@
         {
           "id": "disable_combo_anim",
           "name": "DISABLE COMBOBOX ANIMATION",
-          "description": "Disables open/close animation effects in combo box selection controls.",
+          "description": "Writes the setting for the opening animation of drop-down lists. The effect depends on the program.",
           "defaultState": false,
           "requiresAdmin": false,
           "apply": [
@@ -1889,7 +1884,7 @@
         {
           "id": "disable_tooltip_anim",
           "name": "DISABLE TOOLTIP ANIMATION",
-          "description": "Disables fade-in animation effects for system tooltip popups.",
+          "description": "Turns off the fade of tooltips. It replaces the whole UserPreferencesMask value, so other small visual effects can change too.",
           "defaultState": false,
           "requiresAdmin": false,
           "apply": [
@@ -1917,7 +1912,7 @@
         {
           "id": "disable_cursor_shadow",
           "name": "DISABLE CURSOR SHADOW",
-          "description": "Removes the drop shadow rendered beneath the mouse cursor pointer.",
+          "description": "Removes the shadow under the mouse pointer. It replaces the whole UserPreferencesMask value, so other small visual effects can change too.",
           "defaultState": false,
           "requiresAdmin": false,
           "apply": [
@@ -1945,7 +1940,7 @@
         {
           "id": "disable_listbox_smooth",
           "name": "DISABLE LISTBOX SMOOTH SCROLL",
-          "description": "Disables smooth scrolling animation in list boxes for instant response.",
+          "description": "Turns off smooth scrolling in classic list boxes.",
           "defaultState": false,
           "requiresAdmin": false,
           "apply": [
@@ -1973,7 +1968,7 @@
         {
           "id": "disable_font_smoothing",
           "name": "DISABLE FONT SMOOTHING",
-          "description": "Disables ClearType font smoothing for sharper text at the cost of aliasing.",
+          "description": "Turns off font smoothing (ClearType). Letters get harder edges.",
           "defaultState": false,
           "requiresAdmin": false,
           "apply": [
@@ -2001,7 +1996,7 @@
         {
           "id": "disable_taskbar_glow",
           "name": "DISABLE TASKBAR GLOW",
-          "description": "Disables glowing highlight effects on taskbar buttons when applications are active.",
+          "description": "Writes TaskbarGlowLevel = 0. It is not confirmed that current Windows versions use it.",
           "defaultState": false,
           "requiresAdmin": false,
           "apply": [
@@ -2016,12 +2011,10 @@
           ],
           "revert": [
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKCU",
               "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
-              "name": "TaskbarGlowLevel",
-              "type": "dword",
-              "value": "2"
+              "name": "TaskbarGlowLevel"
             }
           ],
           "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced' -Name 'TaskbarGlowLevel' -ErrorAction Stop).'TaskbarGlowLevel'; if ($v -eq 0) { exit 0 } else { exit 1 } } catch { exit 1 }\""
@@ -2029,7 +2022,7 @@
         {
           "id": "disable_window_border",
           "name": "DISABLE WINDOW BORDER SHADOW",
-          "description": "Removes the 1px border shadow drawn around active windows.",
+          "description": "Sets the classic window border width to 0. The visible effect depends on the Windows version.",
           "defaultState": false,
           "requiresAdmin": false,
           "apply": [
@@ -2057,7 +2050,7 @@
         {
           "id": "best_performance",
           "name": "SET VISUAL EFFECTS TO BEST PERFORMANCE",
-          "description": "Configures Windows for best performance by disabling all visual effects and animations.",
+          "description": "Turns off most visual effects and shows icons instead of thumbnails.",
           "defaultState": false,
           "requiresAdmin": false,
           "apply": [
@@ -2125,7 +2118,7 @@
               "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\VisualEffects",
               "name": "VisualFXSetting",
               "type": "dword",
-              "value": "1"
+              "value": "0"
             },
             {
               "kind": "registry",
@@ -2133,7 +2126,7 @@
               "path": "Control Panel\\Desktop",
               "name": "UserPreferencesMask",
               "type": "binary",
-              "value": "9E,3E,03,80,10,00,00,00"
+              "value": "9E,3E,07,80,12,00,00,00"
             },
             {
               "kind": "registry",
@@ -2196,12 +2189,10 @@
           ],
           "revert": [
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKCU",
               "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced\\TaskbarDeveloperSettings",
-              "name": "TaskbarEndTask",
-              "type": "dword",
-              "value": "0"
+              "name": "TaskbarEndTask"
             }
           ],
           "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced\\TaskbarDeveloperSettings' -Name 'TaskbarEndTask' -ErrorAction Stop).TaskbarEndTask; if ($v -eq 1) { exit 0 } else { exit 1 } } catch { exit 1 }\""
@@ -2258,20 +2249,16 @@
           ],
           "revert": [
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKCU",
               "path": "Software\\Policies\\Microsoft\\Windows\\Explorer",
-              "name": "HideHomeButton",
-              "type": "dword",
-              "value": "0"
+              "name": "HideHomeButton"
             },
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKCU",
               "path": "Software\\Policies\\Microsoft\\Windows\\Explorer",
-              "name": "HideGalleryButton",
-              "type": "dword",
-              "value": "0"
+              "name": "HideGalleryButton"
             }
           ],
           "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKCU:\\Software\\Policies\\Microsoft\\Windows\\Explorer' -Name 'HideHomeButton' -ErrorAction Stop).HideHomeButton; if ($v -eq 1) { exit 0 } else { exit 1 } } catch { exit 1 }\""
@@ -2304,7 +2291,7 @@
         {
           "id": "enable_start_layout",
           "name": "ENABLE START MENU PREVIOUS LAYOUT",
-          "description": "Restores the classic Start Menu layout on Windows 11.",
+          "description": "Asks Windows 11 for the classic Start menu. Only early Windows 11 versions used this setting; newer ones may ignore it.",
           "defaultState": false,
           "requiresAdmin": false,
           "apply": [
@@ -2319,12 +2306,10 @@
           ],
           "revert": [
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKCU",
               "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
-              "name": "Start_ShowClassicMode",
-              "type": "dword",
-              "value": "0"
+              "name": "Start_ShowClassicMode"
             }
           ],
           "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced' -Name 'Start_ShowClassicMode' -ErrorAction Stop).Start_ShowClassicMode; if ($v -eq 1) { exit 0 } else { exit 1 } } catch { exit 1 }\""
@@ -2332,7 +2317,7 @@
         {
           "id": "disable_start_bing",
           "name": "DISABLE START MENU BING SEARCH",
-          "description": "Removes Bing web search results from the Start Menu search.",
+          "description": "Turns off web results and suggestions in the taskbar search box.",
           "defaultState": false,
           "requiresAdmin": false,
           "apply": [
@@ -2347,12 +2332,10 @@
           ],
           "revert": [
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKCU",
               "path": "Software\\Policies\\Microsoft\\Windows\\Explorer",
-              "name": "DisableSearchBoxSuggestions",
-              "type": "dword",
-              "value": "0"
+              "name": "DisableSearchBoxSuggestions"
             }
           ],
           "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKCU:\\Software\\Policies\\Microsoft\\Windows\\Explorer' -Name 'DisableSearchBoxSuggestions' -ErrorAction Stop).DisableSearchBoxSuggestions; if ($v -eq 1) { exit 0 } else { exit 1 } } catch { exit 1 }\""
@@ -2572,7 +2555,7 @@
         {
           "id": "enable_battery_pct",
           "name": "ENABLE BATTERY PERCENTAGE",
-          "description": "Shows battery percentage in the system tray icon.",
+          "description": "Writes the setting that shows the battery percentage. The effect depends on the Windows version.",
           "defaultState": false,
           "requiresAdmin": false,
           "apply": [
@@ -2587,12 +2570,10 @@
           ],
           "revert": [
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKCU",
               "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer",
-              "name": "ShowBatteryPercentage",
-              "type": "dword",
-              "value": "0"
+              "name": "ShowBatteryPercentage"
             }
           ],
           "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer' -Name 'ShowBatteryPercentage' -ErrorAction Stop).ShowBatteryPercentage; if ($v -eq 1) { exit 0 } else { exit 1 } } catch { exit 1 }\""
@@ -2600,7 +2581,7 @@
         {
           "id": "set_services_manual",
           "name": "SET SERVICES TO MANUAL",
-          "description": "Sets non-essential Windows services to manual start to reduce background resource usage.",
+          "description": "Sets 14 services (fax, maps, phone and others) to manual start, so Windows starts them only when needed.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -2679,57 +2660,57 @@
             {
               "kind": "service",
               "service": "Fax",
-              "startup": "automatic"
+              "startup": "manual"
             },
             {
               "kind": "service",
               "service": "WbioSrvc",
-              "startup": "automatic"
+              "startup": "manual"
             },
             {
               "kind": "service",
               "service": "icssvc",
-              "startup": "automatic"
+              "startup": "manual"
             },
             {
               "kind": "service",
               "service": "WalletService",
-              "startup": "automatic"
+              "startup": "manual"
             },
             {
               "kind": "service",
               "service": "lfsvc",
-              "startup": "automatic"
+              "startup": "manual"
             },
             {
               "kind": "service",
               "service": "MapsBroker",
-              "startup": "automatic"
+              "startup": "delayed"
             },
             {
               "kind": "service",
               "service": "SmsRouter",
-              "startup": "automatic"
+              "startup": "manual"
             },
             {
               "kind": "service",
               "service": "PhoneSvc",
-              "startup": "automatic"
+              "startup": "manual"
             },
             {
               "kind": "service",
               "service": "PrintNotify",
-              "startup": "automatic"
+              "startup": "manual"
             },
             {
               "kind": "service",
               "service": "RemoteRegistry",
-              "startup": "automatic"
+              "startup": "disabled"
             },
             {
               "kind": "service",
               "service": "TapiSrv",
-              "startup": "automatic"
+              "startup": "manual"
             },
             {
               "kind": "service",
@@ -2739,20 +2720,20 @@
             {
               "kind": "service",
               "service": "WMPNetworkSvc",
-              "startup": "automatic"
+              "startup": "manual"
             },
             {
               "kind": "service",
               "service": "WpcMonSvc",
-              "startup": "automatic"
+              "startup": "manual"
             }
-          ],
-          "check": "powershell -NoProfile -Command \"try { $s = Get-Service -Name 'Fax' -ErrorAction Stop; if ($s.StartType -eq 'Manual') { exit 0 } else { exit 1 } } catch { exit 1 }\""
+          ]
         },
         {
           "id": "debloat_edge",
           "name": "DEBLOAT MICROSOFT EDGE",
-          "description": "Disables Edge features: sidebar, shopping, collections, rewards, startup boost, etc.",
+          "description": "Turns off Edge extras such as the sidebar, shopping, collections, rewards and startup boost by policy. It also turns off sync and writes settings meant to turn off SmartScreen and password checks.",
+          "warning": "Besides extras such as shopping and rewards, this also turns off Edge sync and writes settings meant to turn off SmartScreen, password checks and the look-alike site check.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -2919,164 +2900,124 @@
           ],
           "revert": [
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "Software\\Policies\\Microsoft\\Edge",
-              "name": "HubsSidebarEnabled",
-              "type": "dword",
-              "value": "1"
+              "name": "HubsSidebarEnabled"
             },
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "Software\\Policies\\Microsoft\\Edge",
-              "name": "ShowRecommendationsEnabled",
-              "type": "dword",
-              "value": "1"
+              "name": "ShowRecommendationsEnabled"
             },
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "Software\\Policies\\Microsoft\\Edge",
-              "name": "EdgeCollectionsEnabled",
-              "type": "dword",
-              "value": "1"
+              "name": "EdgeCollectionsEnabled"
             },
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "Software\\Policies\\Microsoft\\Edge",
-              "name": "EdgeShoppingAssistantEnabled",
-              "type": "dword",
-              "value": "1"
+              "name": "EdgeShoppingAssistantEnabled"
             },
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "Software\\Policies\\Microsoft\\Edge",
-              "name": "PersonalizationEnabled",
-              "type": "dword",
-              "value": "1"
+              "name": "PersonalizationEnabled"
             },
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "Software\\Policies\\Microsoft\\Edge",
-              "name": "EdgeDropEnabled",
-              "type": "dword",
-              "value": "1"
+              "name": "EdgeDropEnabled"
             },
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "Software\\Policies\\Microsoft\\Edge",
-              "name": "ShowMicrosoftRewards",
-              "type": "dword",
-              "value": "1"
+              "name": "ShowMicrosoftRewards"
             },
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "Software\\Policies\\Microsoft\\Edge",
-              "name": "StartupBoostEnabled",
-              "type": "dword",
-              "value": "1"
+              "name": "StartupBoostEnabled"
             },
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "Software\\Policies\\Microsoft\\Edge",
-              "name": "EdgeWorkspacesEnabled",
-              "type": "dword",
-              "value": "1"
+              "name": "EdgeWorkspacesEnabled"
             },
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "Software\\Policies\\Microsoft\\Edge",
-              "name": "EdgeSidebarEnabled",
-              "type": "dword",
-              "value": "1"
+              "name": "EdgeSidebarEnabled"
             },
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "Software\\Policies\\Microsoft\\Edge",
-              "name": "EdgeFollowEnabled",
-              "type": "dword",
-              "value": "1"
+              "name": "EdgeFollowEnabled"
             },
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "Software\\Policies\\Microsoft\\Edge",
-              "name": "EdgeCloudBrowserEnabled",
-              "type": "dword",
-              "value": "1"
+              "name": "EdgeCloudBrowserEnabled"
             },
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "Software\\Policies\\Microsoft\\Edge",
-              "name": "SyncDisabled",
-              "type": "dword",
-              "value": "0"
+              "name": "SyncDisabled"
             },
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "Software\\Policies\\Microsoft\\Edge",
-              "name": "BackgroundModeEnabled",
-              "type": "dword",
-              "value": "1"
+              "name": "BackgroundModeEnabled"
             },
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "Software\\Policies\\Microsoft\\Edge",
-              "name": "EdgeSearchEnabled",
-              "type": "dword",
-              "value": "1"
+              "name": "EdgeSearchEnabled"
             },
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "Software\\Policies\\Microsoft\\Edge",
-              "name": "WalletDonationEnabled",
-              "type": "dword",
-              "value": "1"
+              "name": "WalletDonationEnabled"
             },
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "Software\\Policies\\Microsoft\\Edge",
-              "name": "EdgePasswordGeneratorEnabled",
-              "type": "dword",
-              "value": "1"
+              "name": "EdgePasswordGeneratorEnabled"
             },
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "Software\\Policies\\Microsoft\\Edge",
-              "name": "EdgePasswordMonitorEnabled",
-              "type": "dword",
-              "value": "1"
+              "name": "EdgePasswordMonitorEnabled"
             },
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "Software\\Policies\\Microsoft\\Edge",
-              "name": "EdgeTyposquattingCheckerEnabled",
-              "type": "dword",
-              "value": "1"
+              "name": "EdgeTyposquattingCheckerEnabled"
             },
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "Software\\Policies\\Microsoft\\Edge",
-              "name": "EdgeMSDefenderSmartScreenEnabled",
-              "type": "dword",
-              "value": "1"
+              "name": "EdgeMSDefenderSmartScreenEnabled"
             }
           ],
           "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKLM:\\Software\\Policies\\Microsoft\\Edge' -Name 'HubsSidebarEnabled' -ErrorAction Stop).HubsSidebarEnabled; if ($v -eq 0) { exit 0 } else { exit 1 } } catch { exit 1 }\""
@@ -3084,13 +3025,16 @@
         {
           "id": "remove_edge",
           "name": "REMOVE MICROSOFT EDGE",
-          "description": "Attempts to uninstall Microsoft Edge browser from the system.",
+          "description": "Tries to uninstall Microsoft Edge. Windows allows this only in some regions.",
+          "warning": "This tries to remove Microsoft Edge. Some Windows features open web pages in Edge. AtomToolBox cannot bring it back.",
+          "undoNote": "Microsoft Edge does not come back by itself. Download it again from microsoft.com/edge.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
             {
               "kind": "powershell",
-              "script": "$edge = (Get-ItemProperty 'HKLM:\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Microsoft Edge' -ErrorAction SilentlyContinue).UninstallString; if ($edge) { Start-Process cmd -ArgumentList '/c', $edge, '/uninstall', '/force' -Wait }"
+              "script": "function Fail($m) { [Console]::Error.WriteLine($m); exit 1 }; $key = 'HKLM:\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Microsoft Edge'; if (-not (Test-Path $key)) { Fail 'Microsoft Edge was not found, so nothing was removed.' }; if ((Get-ItemProperty $key).UninstallString -notmatch '^\\s*\"([^\"]+)\"\\s*(.*)$') { Fail 'The Edge uninstall command could not be read.' }; $p = Start-Process -FilePath $Matches[1] -ArgumentList ($Matches[2] + ' --force-uninstall') -Wait -PassThru; if (Test-Path $key) { Fail \"Microsoft Edge is still installed (setup code $($p.ExitCode)). Windows allows its removal only in some regions.\" }",
+              "touches": []
             }
           ],
           "revert": [],
@@ -3099,22 +3043,41 @@
         {
           "id": "remove_onedrive",
           "name": "REMOVE MICROSOFT ONEDRIVE",
-          "description": "Uninstalls OneDrive client and removes its Explorer shell integration.",
+          "description": "Uninstalls the OneDrive app and removes it from the File Explorer side bar.",
+          "warning": "This removes the OneDrive app. Your files stay online and in your OneDrive folder, but they no longer sync. AtomToolBox cannot bring the app back.",
+          "undoNote": "OneDrive does not come back by itself. Install it again from microsoft.com/onedrive.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
             {
-              "kind": "batch",
-              "script": "@echo off\ntaskkill /f /im OneDrive.exe 2>nul\nif exist \"%SystemRoot%\\SysWOW64\\OneDriveSetup.exe\" \"%SystemRoot%\\SysWOW64\\OneDriveSetup.exe\" /uninstall\nif exist \"%SystemRoot%\\System32\\OneDriveSetup.exe\" \"%SystemRoot%\\System32\\OneDriveSetup.exe\" /uninstall\nreg add \"HKCR\\CLSID\\{018D5C66-4533-4307-9B53-224DE2ED1FE6}\" /v System.IsPinnedToNameSpaceTree /t REG_DWORD /d 0 /f\nreg add \"HKCR\\Wow6432Node\\CLSID\\{018D5C66-4533-4307-9B53-224DE2ED1FE6}\" /v System.IsPinnedToNameSpaceTree /t REG_DWORD /d 0 /f\nexit /b %errorlevel%"
+              "kind": "powershell",
+              "script": "function Fail($m) { [Console]::Error.WriteLine($m); exit 1 }; $setup = @(($env:SystemRoot + '\\SysWOW64\\OneDriveSetup.exe'), ($env:SystemRoot + '\\System32\\OneDriveSetup.exe')) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1; if (-not $setup) { Fail 'The OneDrive setup was not found, so nothing was removed.' }; Get-Process OneDrive -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; $p = Start-Process -FilePath $setup -ArgumentList '/uninstall' -Wait -PassThru; if ($p.ExitCode -ne 0) { Fail \"The OneDrive setup stopped with code $($p.ExitCode).\" }",
+              "touches": []
+            },
+            {
+              "kind": "registry",
+              "hive": "HKCU",
+              "path": "Software\\Classes\\CLSID\\{018D5C66-4533-4307-9B53-224DE2ED1FE6}",
+              "name": "System.IsPinnedToNameSpaceTree",
+              "type": "dword",
+              "value": "0"
+            },
+            {
+              "kind": "registry",
+              "hive": "HKCU",
+              "path": "Software\\Classes\\Wow6432Node\\CLSID\\{018D5C66-4533-4307-9B53-224DE2ED1FE6}",
+              "name": "System.IsPinnedToNameSpaceTree",
+              "type": "dword",
+              "value": "0"
             }
           ],
           "revert": [],
-          "check": "powershell -NoProfile -Command \"try { if ((Test-Path ($env:SystemRoot + '\\System32\\OneDriveSetup.exe')) -or (Test-Path ($env:SystemRoot + '\\SysWOW64\\OneDriveSetup.exe'))) { exit 1 } else { exit 0 } } catch { exit 0 }\""
+          "check": "powershell -NoProfile -Command \"$p = @(($env:LOCALAPPDATA + '\\Microsoft\\OneDrive\\OneDrive.exe'), ($env:ProgramFiles + '\\Microsoft OneDrive\\OneDrive.exe'), (${env:ProgramFiles(x86)} + '\\Microsoft OneDrive\\OneDrive.exe')); if ($p | Where-Object { Test-Path -LiteralPath $_ }) { exit 1 } else { exit 0 }\""
         },
         {
           "id": "disable_wpbt",
           "name": "DISABLE WPBT",
-          "description": "Disables Windows Platform Binary Table to prevent OEM bloatware injection at boot.",
+          "description": "Stops programs that the PC maker placed in the firmware from running at startup.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -3140,7 +3103,7 @@
         {
           "id": "disable_razer_auto",
           "name": "DISABLE RAZER AUTO-INSTALL",
-          "description": "Blocks automatic installation of Razer software via Windows device setup.",
+          "description": "Writes an empty Razer entry in the driver settings. It is not confirmed that this stops the Razer installer.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -3172,7 +3135,10 @@
           "apply": [
             {
               "kind": "powershell",
-              "script": "$ErrorActionPreference='Stop'; $bytes=(Get-CimInstance Win32_PhysicalMemory | Measure-Object Capacity -Sum).Sum; if (-not $bytes) { throw 'Could not read physical memory.' }; $kb=[int]($bytes/1KB); Set-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control' -Name 'SvcHostSplitThresholdInKB' -Value $kb -Type DWord -Force"
+              "script": "$ErrorActionPreference='Stop'; $bytes=(Get-CimInstance Win32_PhysicalMemory | Measure-Object Capacity -Sum).Sum; if (-not $bytes) { throw 'Could not read physical memory.' }; $kb=[int]($bytes/1KB); Set-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control' -Name 'SvcHostSplitThresholdInKB' -Value $kb -Type DWord -Force",
+              "touches": [
+                "reg|HKLM|SYSTEM\\CurrentControlSet\\Control|SvcHostSplitThresholdInKB"
+              ]
             }
           ],
           "revert": [
@@ -3191,12 +3157,15 @@
           "id": "disable_bitlocker",
           "name": "DISABLE BITLOCKER",
           "description": "Starts decrypting the system drive and turns BitLocker off. Decryption can take a long time and this app cannot restore the protector automatically.",
+          "warning": "This decrypts the system drive and turns BitLocker off. Anyone who takes the PC or its drive can then read your files. AtomToolBox cannot turn it on again.",
+          "undoNote": "BitLocker stays off. Turn it on again in Windows Settings or Control Panel.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
             {
               "kind": "powershell",
-              "script": "$v=Get-BitLockerVolume -MountPoint $env:SystemDrive -ErrorAction Stop; if ($v.VolumeStatus -ne 'FullyDecrypted') { Disable-BitLocker -MountPoint $env:SystemDrive -ErrorAction Stop }"
+              "script": "$v=Get-BitLockerVolume -MountPoint $env:SystemDrive -ErrorAction Stop; if ($v.VolumeStatus -ne 'FullyDecrypted') { Disable-BitLocker -MountPoint $env:SystemDrive -ErrorAction Stop }",
+              "touches": []
             }
           ],
           "revert": [],
@@ -3205,7 +3174,7 @@
         {
           "id": "disable_reserved_storage",
           "name": "DISABLE RESERVED STORAGE",
-          "description": "Disables Windows Reserved Storage (7-10 GB held for updates and temporary files). Re-enable it before a major feature update.",
+          "description": "Turns off Windows Reserved Storage (several GB kept for updates). Turn it on again before a major update.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -3231,8 +3200,7 @@
                 "/State:Enabled"
               ]
             }
-          ],
-          "check": "powershell -NoProfile -Command \"try { $o=(dism.exe /English /Online /Get-ReservedStorageState 2>&1 | Out-String); if ($o -match 'Disabled') { exit 0 } else { exit 1 } } catch { exit 1 }\""
+          ]
         },
         {
           "id": "prevent_device_companion",
@@ -3263,7 +3231,7 @@
         {
           "id": "disable_delivery_optimization",
           "name": "DISABLE DELIVERY OPTIMIZATION",
-          "description": "Turns Delivery Optimization off completely. Windows Update will not use peer-to-peer or local-network delivery.",
+          "description": "Windows Update downloads only from Microsoft, not from other PCs.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -3297,7 +3265,7 @@
         {
           "id": "timer_resolution",
           "name": "TIMER RESOLUTION",
-          "description": "Sets timer resolution to 0.5ms by disabling dynamic tick and using platform tick.",
+          "description": "Turns off the dynamic tick and uses the platform tick (boot options). Needs a restart. The effect depends on the PC, and some PCs get slower.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -3325,22 +3293,19 @@
               "kind": "process",
               "executable": "bcdedit.exe",
               "arguments": [
-                "/set",
-                "useplatformtick",
-                "no"
+                "/deletevalue",
+                "useplatformtick"
               ]
             },
             {
               "kind": "process",
               "executable": "bcdedit.exe",
               "arguments": [
-                "/set",
-                "disabledynamictick",
-                "no"
+                "/deletevalue",
+                "disabledynamictick"
               ]
             }
-          ],
-          "check": "powershell -NoProfile -Command \"try { $r = bcdedit /enum {current} 2>&1; if ($r -match 'useplatformtick\\s+Yes') { exit 0 } else { exit 1 } } catch { exit 1 }\""
+          ]
         },
         {
           "id": "game_mode",
@@ -3373,7 +3338,7 @@
         {
           "id": "hags",
           "name": "ENABLE HAGS",
-          "description": "Enables Hardware-Accelerated GPU Scheduling for lower latency.",
+          "description": "Turns on hardware-accelerated GPU scheduling. Needs a restart. The effect depends on the graphics card and the game.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -3388,12 +3353,10 @@
           ],
           "revert": [
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "SYSTEM\\CurrentControlSet\\Control\\GraphicsDrivers",
-              "name": "HwSchMode",
-              "type": "dword",
-              "value": "1"
+              "name": "HwSchMode"
             }
           ],
           "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\GraphicsDrivers' -Name 'HwSchMode' -ErrorAction Stop).HwSchMode; if ($v -eq 2) { exit 0 } else { exit 1 } } catch { exit 1 }\""
@@ -3401,7 +3364,7 @@
         {
           "id": "disable_fullscreen_optimizations",
           "name": "DISABLE FULLSCREEN OPTIMIZATIONS",
-          "description": "Disables fullscreen optimizations for exclusive fullscreen in games.",
+          "description": "Turns off fullscreen optimizations for games. The effect depends on the game.",
           "defaultState": false,
           "requiresAdmin": false,
           "apply": [
@@ -3445,7 +3408,7 @@
         {
           "id": "disable_game_dvr",
           "name": "DISABLE GAME DVR",
-          "description": "Disables Game DVR and background recording to free up resources.",
+          "description": "Turns off background game recording by policy.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -3460,12 +3423,10 @@
           ],
           "revert": [
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "Software\\Policies\\Microsoft\\Windows\\GameDVR",
-              "name": "AllowGameDVR",
-              "type": "dword",
-              "value": "1"
+              "name": "AllowGameDVR"
             }
           ],
           "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKLM:\\Software\\Policies\\Microsoft\\Windows\\GameDVR' -Name 'AllowGameDVR' -ErrorAction Stop).AllowGameDVR; if ($v -eq 0) { exit 0 } else { exit 1 } } catch { exit 1 }\""
@@ -3473,7 +3434,7 @@
         {
           "id": "disable_game_bar",
           "name": "DISABLE GAME BAR",
-          "description": "Disables the Xbox Game Bar overlay and hotkeys.",
+          "description": "Writes the policy that turns off the Xbox Game Bar.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -3488,12 +3449,10 @@
           ],
           "revert": [
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "Software\\Policies\\Microsoft\\Windows\\GameBar",
-              "name": "AllowGameBar",
-              "type": "dword",
-              "value": "1"
+              "name": "AllowGameBar"
             }
           ],
           "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKLM:\\Software\\Policies\\Microsoft\\Windows\\GameBar' -Name 'AllowGameBar' -ErrorAction Stop).AllowGameBar; if ($v -eq 0) { exit 0 } else { exit 1 } } catch { exit 1 }\""
@@ -3501,7 +3460,8 @@
         {
           "id": "disable_memory_integrity",
           "name": "DISABLE MEMORY INTEGRITY",
-          "description": "Disables Core Isolation Memory Integrity to reduce virtualization overhead.",
+          "description": "Turns off Memory Integrity (Core Isolation). Can make some games faster, but the PC becomes less secure. Needs a restart.",
+          "warning": "This turns off Memory Integrity, which stops harmful drivers from loading into the Windows core.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -3516,12 +3476,10 @@
           ],
           "revert": [
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "SYSTEM\\CurrentControlSet\\Control\\DeviceGuard\\Scenarios\\HypervisorEnforcedCodeIntegrity",
-              "name": "Enabled",
-              "type": "dword",
-              "value": "1"
+              "name": "Enabled"
             }
           ],
           "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\DeviceGuard\\Scenarios\\HypervisorEnforcedCodeIntegrity' -Name 'Enabled' -ErrorAction Stop).Enabled; if ($v -eq 0) { exit 0 } else { exit 1 } } catch { exit 1 }\""
@@ -3529,7 +3487,8 @@
         {
           "id": "disable_vbs",
           "name": "DISABLE VBS",
-          "description": "Disables Virtualization-Based Security to reclaim CPU performance.",
+          "description": "Turns off virtualization-based security. Can make some games faster, but the PC becomes less secure. Needs a restart.",
+          "warning": "This turns off virtualization-based security, which protects the Windows core and sign-in data from malware. Some games and work accounts need it.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -3544,12 +3503,10 @@
           ],
           "revert": [
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "SYSTEM\\CurrentControlSet\\Control\\DeviceGuard",
-              "name": "EnableVirtualizationBasedSecurity",
-              "type": "dword",
-              "value": "1"
+              "name": "EnableVirtualizationBasedSecurity"
             }
           ],
           "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\DeviceGuard' -Name 'EnableVirtualizationBasedSecurity' -ErrorAction Stop).EnableVirtualizationBasedSecurity; if ($v -eq 0) { exit 0 } else { exit 1 } } catch { exit 1 }\""
@@ -3557,7 +3514,7 @@
         {
           "id": "enable_vrr",
           "name": "ENABLE VRR",
-          "description": "Enables Variable Refresh Rate for smoother gaming on supported displays.",
+          "description": "Writes the setting for variable refresh rate. It needs a display and graphics card that support it.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -3572,12 +3529,10 @@
           ],
           "revert": [
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "SYSTEM\\CurrentControlSet\\Control\\GraphicsDrivers",
-              "name": "VariableRefreshRate",
-              "type": "dword",
-              "value": "0"
+              "name": "VariableRefreshRate"
             }
           ],
           "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\GraphicsDrivers' -Name 'VariableRefreshRate' -ErrorAction Stop).VariableRefreshRate; if ($v -eq 1) { exit 0 } else { exit 1 } } catch { exit 1 }\""
@@ -3585,7 +3540,7 @@
         {
           "id": "optimize_games",
           "name": "OPTIMIZE GAMES",
-          "description": "Disables the platform clock for lower timer resolution in games.",
+          "description": "Turns off the dynamic tick (boot option). Needs a restart. TIMER RESOLUTION changes the same option.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -3604,38 +3559,35 @@
               "kind": "process",
               "executable": "bcdedit.exe",
               "arguments": [
-                "/set",
-                "disabledynamictick",
-                "no"
+                "/deletevalue",
+                "disabledynamictick"
               ]
             }
-          ],
-          "check": "powershell -NoProfile -Command \"try { $r = bcdedit /enum {current} 2>&1; if ($r -match 'disabledynamictick\\s+Yes') { exit 0 } else { exit 1 } } catch { exit 1 }\""
+          ]
         },
         {
           "id": "msi_mode",
           "name": "ENABLE MSI MODE",
-          "description": "Enables Message Signaled Interrupts for all supported devices.",
+          "description": "Turns on message-signaled interrupts for graphics and network devices that offer the setting. Needs a restart. Many devices use it already.",
+          "undoNote": "There is no saved copy of the earlier setting, and it differs per device. Nothing was changed. To get the maker's setting back, reinstall the graphics or network driver.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
             {
-              "kind": "powershell",
-              "script": "$devices = Get-PnpDevice -Class 'Display','Net' -ErrorAction SilentlyContinue; foreach ($d in $devices) { $path = 'HKLM:\\\\SYSTEM\\\\CurrentControlSet\\\\Enum\\\\' + $d.InstanceId + '\\\\Device Parameters\\\\Interrupt Management\\\\MessageSignaledInterruptProperties'; if (Test-Path $path) { Set-ItemProperty -Path $path -Name 'MSISupported' -Value 1 -ErrorAction SilentlyContinue } }"
+              "kind": "registry",
+              "hive": "HKLM",
+              "path": "SYSTEM\\CurrentControlSet\\Enum\\PCI\\*\\*\\Device Parameters\\Interrupt Management\\MessageSignaledInterruptProperties",
+              "name": "MSISupported",
+              "type": "dword",
+              "value": "1"
             }
           ],
-          "revert": [
-            {
-              "kind": "powershell",
-              "script": "$devices = Get-PnpDevice -Class 'Display','Net' -ErrorAction SilentlyContinue; foreach ($d in $devices) { $path = 'HKLM:\\\\SYSTEM\\\\CurrentControlSet\\\\Enum\\\\' + $d.InstanceId + '\\\\Device Parameters\\\\Interrupt Management\\\\MessageSignaledInterruptProperties'; if (Test-Path $path) { Set-ItemProperty -Path $path -Name 'MSISupported' -Value 0 -ErrorAction SilentlyContinue } }"
-            }
-          ],
-          "check": "powershell -NoProfile -Command \"try { $d = Get-PnpDevice -Class 'Display' -ErrorAction SilentlyContinue | Select-Object -First 1; $path = 'HKLM:\\SYSTEM\\CurrentControlSet\\Enum\\' + $d.InstanceId + '\\Device Parameters\\Interrupt Management\\MessageSignaledInterruptProperties'; $v = (Get-ItemProperty -Path $path -Name 'MSISupported' -ErrorAction Stop).MSISupported; if ($v -eq 1) { exit 0 } else { exit 1 } } catch { exit 1 }\""
+          "revert": []
         },
         {
           "id": "disable_hpet",
           "name": "DISABLE HPET",
-          "description": "Disables High Precision Event Timer and dynamic tick for lower latency.",
+          "description": "Tells Windows not to force the platform clock and turns off the dynamic tick (boot options). Needs a restart. It does not switch off HPET in the BIOS.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -3663,27 +3615,25 @@
               "kind": "process",
               "executable": "bcdedit.exe",
               "arguments": [
-                "/set",
-                "useplatformclock",
-                "true"
+                "/deletevalue",
+                "useplatformclock"
               ]
             },
             {
               "kind": "process",
               "executable": "bcdedit.exe",
               "arguments": [
-                "/set",
-                "disabledynamictick",
-                "no"
+                "/deletevalue",
+                "disabledynamictick"
               ]
             }
-          ],
-          "check": "powershell -NoProfile -Command \"try { $r = bcdedit /enum {current} 2>&1; if ($r -match 'useplatformclock\\s+No') { exit 0 } else { exit 1 } } catch { exit 1 }\""
+          ]
         },
         {
           "id": "disable_spectre_meltdown",
           "name": "DISABLE SPECTRE MELTDOWN",
-          "description": "Disables Spectre and Meltdown CPU mitigations for maximum performance.",
+          "description": "Turns off the protection against the Spectre and Meltdown CPU flaws. The PC becomes less secure. Needs a restart.",
+          "warning": "This turns off the Windows protection against the Spectre and Meltdown processor flaws. Harmful programs or web pages can then read data they should not see.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -3706,20 +3656,16 @@
           ],
           "revert": [
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management",
-              "name": "FeatureSettingsOverride",
-              "type": "dword",
-              "value": "0"
+              "name": "FeatureSettingsOverride"
             },
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management",
-              "name": "FeatureSettingsOverrideMask",
-              "type": "dword",
-              "value": "3"
+              "name": "FeatureSettingsOverrideMask"
             }
           ],
           "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management' -Name 'FeatureSettingsOverride' -ErrorAction Stop).FeatureSettingsOverride; if ($v -eq 3) { exit 0 } else { exit 1 } } catch { exit 1 }\""
@@ -3727,7 +3673,8 @@
         {
           "id": "disable_tpm",
           "name": "DISABLE TPM",
-          "description": "Disables Credential Guard and TPM-based security scenarios.",
+          "description": "Turns off Credential Guard. It does not change the TPM chip. Needs a restart.",
+          "warning": "This turns off Credential Guard, which protects saved work and school sign-in data.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -3742,12 +3689,10 @@
           ],
           "revert": [
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "SYSTEM\\CurrentControlSet\\Control\\DeviceGuard\\Scenarios\\CredentialGuard",
-              "name": "Enabled",
-              "type": "dword",
-              "value": "1"
+              "name": "Enabled"
             }
           ],
           "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\DeviceGuard\\Scenarios\\CredentialGuard' -Name 'Enabled' -ErrorAction Stop).Enabled; if ($v -eq 0) { exit 0 } else { exit 1 } } catch { exit 1 }\""
@@ -3755,7 +3700,7 @@
         {
           "id": "disable_prefetch",
           "name": "DISABLE PREFETCH",
-          "description": "Disables the Windows Prefetcher to reduce disk activity.",
+          "description": "Turns off the Windows Prefetcher. Programs may start more slowly.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -3791,7 +3736,7 @@
         {
           "id": "gpu_perf_mode",
           "name": "GPU PERFORMANCE MODE",
-          "description": "Sets GPU scheduling policy to favor raw rendering throughput over power savings.",
+          "description": "Turns on hardware-accelerated GPU scheduling, the same setting as ENABLE HAGS. Needs a restart.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -3806,12 +3751,10 @@
           ],
           "revert": [
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "System\\CurrentControlSet\\Control\\GraphicsDrivers",
-              "name": "HwSchMode",
-              "type": "dword",
-              "value": "1"
+              "name": "HwSchMode"
             }
           ],
           "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKLM:\\System\\CurrentControlSet\\Control\\GraphicsDrivers' -Name 'HwSchMode' -ErrorAction Stop).HwSchMode; if ($v -eq 2) { exit 0 } else { exit 1 } } catch { exit 1 }\""
@@ -3819,7 +3762,7 @@
         {
           "id": "disable_fxaa",
           "name": "DISABLE POST-PROCESS FX",
-          "description": "Disables driver-level post-processing effects and forced anti-aliasing overrides.",
+          "description": "Writes an NVIDIA setting for FXAA. It is not confirmed that current drivers use it. Use the NVIDIA Control Panel to be sure.",
           "defaultState": false,
           "requiresAdmin": false,
           "apply": [
@@ -3834,12 +3777,10 @@
           ],
           "revert": [
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKCU",
               "path": "Software\\NVIDIA Corporation\\Global\\NGXCore\\FeatureControl",
-              "name": "FxaaEnabled",
-              "type": "dword",
-              "value": "1"
+              "name": "FxaaEnabled"
             }
           ],
           "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKCU:\\Software\\NVIDIA Corporation\\Global\\NGXCore\\FeatureControl' -Name 'FxaaEnabled' -ErrorAction Stop).FxaaEnabled; if ($v -eq 0) { exit 0 } else { exit 1 } } catch { exit 1 }\""
@@ -3847,7 +3788,7 @@
         {
           "id": "disable_gpu_power_save",
           "name": "DISABLE GPU POWER SAVING",
-          "description": "Prevents the GPU from entering low-power idle states when not actively rendering.",
+          "description": "Prefers the high-performance GPU on AC power, on PCs with two graphics chips.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -3887,13 +3828,12 @@
                 "SCHEME_CURRENT"
               ]
             }
-          ],
-          "check": "powershell -NoProfile -Command \"$r = powercfg /qh SCHEME_CURRENT SUB_GRAPHICS GPUPREFERENCEPOLICY 2>&1; if ($r -match 'Current AC Power Setting Index: 0x00000001') { exit 0 } else { exit 1 }\""
+          ]
         },
         {
           "id": "disable_vsync",
           "name": "DISABLE VSYNC",
-          "description": "Disables vertical synchronization to uncap frame rates in applications.",
+          "description": "Writes an NVIDIA performance setting. It is not confirmed that it turns off V-Sync. Use the NVIDIA Control Panel to be sure.",
           "defaultState": false,
           "requiresAdmin": false,
           "apply": [
@@ -3919,7 +3859,7 @@
         {
           "id": "gpu_priority",
           "name": "GPU PRIORITY MODE",
-          "description": "Raises GPU process scheduling priority class for reduced input-to-display latency.",
+          "description": "Writes GPUPreferences = 1 for DirectX. Its effect is not confirmed.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -3945,7 +3885,7 @@
         {
           "id": "disable_gpu_timeout",
           "name": "DISABLE GPU TIMEOUT",
-          "description": "Increases GPU timeout detection and recovery delay to prevent driver resets.",
+          "description": "Windows waits 8 seconds instead of 2 before it resets a graphics driver that does not answer. Needs a restart.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -3960,12 +3900,10 @@
           ],
           "revert": [
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "System\\CurrentControlSet\\Control\\GraphicsDrivers",
-              "name": "TdrDelay",
-              "type": "dword",
-              "value": "2"
+              "name": "TdrDelay"
             }
           ],
           "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKLM:\\System\\CurrentControlSet\\Control\\GraphicsDrivers' -Name 'TdrDelay' -ErrorAction Stop).TdrDelay; if ($v -eq 8) { exit 0 } else { exit 1 } } catch { exit 1 }\""
@@ -3973,7 +3911,7 @@
         {
           "id": "force_multi_gpu",
           "name": "FORCE MULTI-GPU MODE",
-          "description": "Enables explicit multi-GPU adapter rendering for compatible applications.",
+          "description": "Writes MultiGpuSupport = 1 for DirectX. Its effect is not confirmed.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -3999,7 +3937,7 @@
         {
           "id": "enable_gpu_accel",
           "name": "ENABLE GPU ACCELERATION",
-          "description": "Forces GPU acceleration for all composited window rendering operations.",
+          "description": "Keeps graphics acceleration on for WPF programs. This is the usual Windows setting.",
           "defaultState": false,
           "requiresAdmin": false,
           "apply": [
@@ -4014,12 +3952,10 @@
           ],
           "revert": [
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKCU",
               "path": "Software\\Microsoft\\Avalon.Graphics",
-              "name": "DisableHWAcceleration",
-              "type": "dword",
-              "value": "1"
+              "name": "DisableHWAcceleration"
             }
           ],
           "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Avalon.Graphics' -Name 'DisableHWAcceleration' -ErrorAction Stop).DisableHWAcceleration; if ($v -eq 0) { exit 0 } else { exit 1 } } catch { exit 1 }\""
@@ -4027,7 +3963,7 @@
         {
           "id": "gpu_tdr_delay",
           "name": "GPU TDR DELAY EXTEND",
-          "description": "Extends the timeout detection and recovery delay for GPU driver hangs.",
+          "description": "Gives the graphics driver 8 seconds instead of 5 to finish its work before Windows stops with an error. Needs a restart.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -4042,12 +3978,10 @@
           ],
           "revert": [
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "System\\CurrentControlSet\\Control\\GraphicsDrivers",
-              "name": "TdrDdiDelay",
-              "type": "dword",
-              "value": "2"
+              "name": "TdrDdiDelay"
             }
           ],
           "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKLM:\\System\\CurrentControlSet\\Control\\GraphicsDrivers' -Name 'TdrDdiDelay' -ErrorAction Stop).TdrDdiDelay; if ($v -eq 8) { exit 0 } else { exit 1 } } catch { exit 1 }\""
@@ -4055,7 +3989,7 @@
         {
           "id": "disable_storage_sense",
           "name": "DISABLE STORAGE SENSE",
-          "description": "Turns off automatic Storage Sense cleanup that deletes files without user consent.",
+          "description": "Turns off Storage Sense, the automatic cleanup of temporary files, by policy.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -4070,12 +4004,10 @@
           ],
           "revert": [
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "Software\\Policies\\Microsoft\\Windows\\StorageSense",
-              "name": "AllowStorageSenseGlobal",
-              "type": "dword",
-              "value": "1"
+              "name": "AllowStorageSenseGlobal"
             }
           ],
           "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKLM:\\Software\\Policies\\Microsoft\\Windows\\StorageSense' -Name 'AllowStorageSenseGlobal' -ErrorAction Stop).AllowStorageSenseGlobal; if ($v -eq 0) { exit 0 } else { exit 1 } } catch { exit 1 }\""
@@ -4098,12 +4030,10 @@
           ],
           "revert": [
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKCU",
               "path": "Software\\Policies\\Microsoft\\Windows\\Explorer",
-              "name": "DisableNotificationCenter",
-              "type": "dword",
-              "value": "0"
+              "name": "DisableNotificationCenter"
             }
           ],
           "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKCU:\\Software\\Policies\\Microsoft\\Windows\\Explorer' -Name 'DisableNotificationCenter' -ErrorAction Stop).DisableNotificationCenter; if ($v -eq 1) { exit 0 } else { exit 1 } } catch { exit 1 }\""
@@ -4111,7 +4041,7 @@
         {
           "id": "enable_bsod_verbose",
           "name": "ENABLE BSOD VERBOSE MODE",
-          "description": "Shows detailed error information on Blue Screen of Death instead of a sad face.",
+          "description": "Shows technical details on the blue error screen.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -4126,12 +4056,10 @@
           ],
           "revert": [
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "System\\CurrentControlSet\\Control\\CrashControl",
-              "name": "DisplayParameters",
-              "type": "dword",
-              "value": "0"
+              "name": "DisplayParameters"
             }
           ],
           "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKLM:\\System\\CurrentControlSet\\Control\\CrashControl' -Name 'DisplayParameters' -ErrorAction Stop).DisplayParameters; if ($v -eq 1) { exit 0 } else { exit 1 } } catch { exit 1 }\""
@@ -4139,7 +4067,7 @@
         {
           "id": "enable_cross_device",
           "name": "ENABLE CROSS-DEVICE RESUME",
-          "description": "Enables clipboard history and cross-device resume functionality.",
+          "description": "Turns on clipboard history (Windows key + V). It does not change the cross-device features.",
           "defaultState": false,
           "requiresAdmin": false,
           "apply": [
@@ -4154,12 +4082,10 @@
           ],
           "revert": [
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKCU",
               "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Clipboard",
-              "name": "EnableClipboardHistory",
-              "type": "dword",
-              "value": "0"
+              "name": "EnableClipboardHistory"
             }
           ],
           "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Clipboard' -Name 'EnableClipboardHistory' -ErrorAction Stop).EnableClipboardHistory; if ($v -eq 1) { exit 0 } else { exit 1 } } catch { exit 1 }\""
@@ -4167,7 +4093,7 @@
         {
           "id": "disable_logon_blur",
           "name": "DISABLE LOGON ACRYLIC BLUR",
-          "description": "Removes the acrylic blur effect from the lock screen background.",
+          "description": "Removes the blur from the sign-in screen background.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -4182,12 +4108,10 @@
           ],
           "revert": [
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "Software\\Policies\\Microsoft\\Windows\\System",
-              "name": "DisableAcrylicBackgroundOnLogon",
-              "type": "dword",
-              "value": "0"
+              "name": "DisableAcrylicBackgroundOnLogon"
             }
           ],
           "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKLM:\\Software\\Policies\\Microsoft\\Windows\\System' -Name 'DisableAcrylicBackgroundOnLogon' -ErrorAction Stop).DisableAcrylicBackgroundOnLogon; if ($v -eq 1) { exit 0 } else { exit 1 } } catch { exit 1 }\""
@@ -4210,12 +4134,10 @@
           ],
           "revert": [
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System",
-              "name": "VerboseStatus",
-              "type": "dword",
-              "value": "0"
+              "name": "VerboseStatus"
             }
           ],
           "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System' -Name 'VerboseStatus' -ErrorAction Stop).VerboseStatus; if ($v -eq 1) { exit 0 } else { exit 1 } } catch { exit 1 }\""
@@ -4223,7 +4145,7 @@
         {
           "id": "disable_outlook_new",
           "name": "DISABLE NEW OUTLOOK",
-          "description": "Prevents the new Outlook app from replacing the classic Outlook client.",
+          "description": "Hides the 'Try the new Outlook' switch in classic Outlook. It does not block the new Outlook app.",
           "defaultState": false,
           "requiresAdmin": false,
           "apply": [
@@ -4238,12 +4160,10 @@
           ],
           "revert": [
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKCU",
               "path": "Software\\Microsoft\\Office\\16.0\\Outlook\\Options\\General",
-              "name": "HideNewOutlookToggle",
-              "type": "dword",
-              "value": "0"
+              "name": "HideNewOutlookToggle"
             }
           ],
           "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Office\\16.0\\Outlook\\Options\\General' -Name 'HideNewOutlookToggle' -ErrorAction Stop).HideNewOutlookToggle; if ($v -eq 1) { exit 0 } else { exit 1 } } catch { exit 1 }\""
@@ -4311,7 +4231,7 @@
         {
           "id": "disable_multiplane_overlay",
           "name": "DISABLE MULTIPLANE OVERLAY (COMPATIBILITY)",
-          "description": "Disables MPO using OverlayTestMode=5. Use the full variant if flicker or stutter remains.",
+          "description": "Turns off multiplane overlay (OverlayTestMode = 5). Can help against flicker. Use the full variant if flicker stays.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -4337,7 +4257,7 @@
         {
           "id": "disable_s0_network",
           "name": "DISABLE S0 SLEEP NETWORK",
-          "description": "Disables network connectivity during modern standby (S0) to save battery.",
+          "description": "Turns off the network during modern standby on battery.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -4352,12 +4272,10 @@
           ],
           "revert": [
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "Software\\Policies\\Microsoft\\Power\\PowerSettings\\f15576e8-98b7-4186-b944-eafa664402d9",
-              "name": "DCSettingIndex",
-              "type": "dword",
-              "value": "1"
+              "name": "DCSettingIndex"
             }
           ],
           "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKLM:\\Software\\Policies\\Microsoft\\Power\\PowerSettings\\f15576e8-98b7-4186-b944-eafa664402d9' -Name 'DCSettingIndex' -ErrorAction Stop).DCSettingIndex; if ($v -eq 0) { exit 0 } else { exit 1 } } catch { exit 1 }\""
@@ -4365,7 +4283,7 @@
         {
           "id": "enable_s3_sleep",
           "name": "ENABLE S3 SLEEP (DISABLE S0)",
-          "description": "Forces classic S3 sleep instead of modern standby (S0) for better power savings.",
+          "description": "Asks Windows to use classic S3 sleep instead of modern standby. The PC's firmware must support S3; otherwise sleep may stop working.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -4391,7 +4309,7 @@
         {
           "id": "disable_settings_home",
           "name": "DISABLE SETTINGS HOME PAGE",
-          "description": "Removes the promotional Home page from the Windows Settings app.",
+          "description": "Writes the setting that hides the Home page of the Settings app. The effect depends on the Windows version.",
           "defaultState": false,
           "requiresAdmin": false,
           "apply": [
@@ -4406,12 +4324,10 @@
           ],
           "revert": [
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKCU",
               "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Settings\\Homepage",
-              "name": "HideHomepage",
-              "type": "dword",
-              "value": "0"
+              "name": "HideHomepage"
             }
           ],
           "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Settings\\Homepage' -Name 'HideHomepage' -ErrorAction Stop).HideHomepage; if ($v -eq 1) { exit 0 } else { exit 1 } } catch { exit 1 }\""
@@ -4419,7 +4335,7 @@
         {
           "id": "disable_fullscreen_opt",
           "name": "DISABLE FULLSCREEN OPTIMIZATIONS",
-          "description": "Disables Windows fullscreen optimizations for better game compatibility and performance.",
+          "description": "Turns off fullscreen optimizations, the same setting as on the Gaming page. The effect depends on the game.",
           "defaultState": false,
           "requiresAdmin": false,
           "apply": [
@@ -4489,7 +4405,8 @@
         {
           "id": "disable_rdp_warnings",
           "name": "DISABLE RDP UNSIGNED FILE WARNINGS",
-          "description": "Suppresses unsigned file warnings when opening files via Remote Desktop.",
+          "description": "Turns off the warning that Remote Desktop shows before it connects to an unknown PC.",
+          "warning": "This turns off a warning that Remote Desktop shows before it connects. The warning helps against harmful connection files.",
           "defaultState": false,
           "requiresAdmin": false,
           "apply": [
@@ -4504,12 +4421,10 @@
           ],
           "revert": [
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKCU",
               "path": "Software\\Microsoft\\Terminal Server Client",
-              "name": "ShowRedirectionWarningDialog",
-              "type": "dword",
-              "value": "1"
+              "name": "ShowRedirectionWarningDialog"
             }
           ],
           "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Terminal Server Client' -Name 'ShowRedirectionWarningDialog' -ErrorAction Stop).ShowRedirectionWarningDialog; if ($v -eq 0) { exit 0 } else { exit 1 } } catch { exit 1 }\""
@@ -4517,7 +4432,8 @@
         {
           "id": "disable_defender",
           "name": "DISABLE WINDOWS DEFENDER",
-          "description": "Turns off real-time antimalware monitoring and scheduled system scans.",
+          "description": "Writes the policies that turn off Defender virus protection, the same setting as on the Windows page. Windows ignores them while Tamper Protection is on.",
+          "warning": "This turns off Microsoft Defender virus protection. Without another antivirus, malware is no longer blocked. Windows ignores this setting while Tamper Protection is on.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -4558,6 +4474,7 @@
           "id": "disable_firewall",
           "name": "DISABLE WINDOWS FIREWALL",
           "description": "Disables Windows Defender Firewall for all network profiles.",
+          "warning": "This turns off the Windows firewall for all networks. Other devices and programs can then reach this PC directly.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -4585,13 +4502,12 @@
                 "on"
               ]
             }
-          ],
-          "check": "powershell -NoProfile -Command \"$r = netsh advfirewall show allprofiles 2>&1 | Out-String; if ($r -match 'States+ON') { exit 1 } else { exit 0 }\""
+          ]
         },
         {
           "id": "disable_remote_assist",
           "name": "DISABLE REMOTE ASSISTANCE",
-          "description": "Disables Remote Desktop and Remote Assistance incoming connections.",
+          "description": "Turns off incoming Remote Desktop and Remote Assistance connections.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -4602,19 +4518,26 @@
               "name": "fDenyTSConnections",
               "type": "dword",
               "value": "1"
+            },
+            {
+              "kind": "registry",
+              "hive": "HKLM",
+              "path": "System\\CurrentControlSet\\Control\\Remote Assistance",
+              "name": "fAllowToGetHelp",
+              "type": "dword",
+              "value": "0"
             }
           ],
           "revert": [
             {
               "kind": "registry",
               "hive": "HKLM",
-              "path": "System\\CurrentControlSet\\Control\\Terminal Server",
-              "name": "fDenyTSConnections",
+              "path": "System\\CurrentControlSet\\Control\\Remote Assistance",
+              "name": "fAllowToGetHelp",
               "type": "dword",
-              "value": "0"
+              "value": "1"
             }
-          ],
-          "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKLM:\\System\\CurrentControlSet\\Control\\Terminal Server' -Name 'fDenyTSConnections' -ErrorAction Stop).'fDenyTSConnections'; if ($v -eq 1) { exit 0 } else { exit 1 } } catch { exit 1 }\""
+          ]
         },
         {
           "id": "disable_multiplane_overlay_full",
@@ -4705,8 +4628,7 @@
                 "10"
               ]
             }
-          ],
-          "check": "powershell -NoProfile -Command \"$r = powercfg /query SCHEME_CURRENT SUB_DISK DISKIDLE 2>&1; if ($r -match '0x0') { exit 0 } else { exit 1 }\""
+          ]
         },
         {
           "id": "display_timeout",
@@ -4738,7 +4660,7 @@
               "arguments": [
                 "-change",
                 "-monitor-timeout-ac",
-                "15"
+                "10"
               ]
             },
             {
@@ -4749,13 +4671,12 @@
                 "5"
               ]
             }
-          ],
-          "check": "powershell -NoProfile -Command \"$r = powercfg /query SCHEME_CURRENT SUB_VIDEO VIDEOIDLE 2>&1; if ($r -match '0x0') { exit 0 } else { exit 1 }\""
+          ]
         },
         {
           "id": "ultimate_power",
           "name": "ULTIMATE PERFORMANCE PLAN",
-          "description": "Activates the hidden Ultimate Performance power scheme for zero power savings.",
+          "description": "Turns on the hidden Ultimate Performance power plan. Uses more power.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -4774,13 +4695,12 @@
                 "381b4222-f694-41f0-9685-ff5bb260df2e"
               ]
             }
-          ],
-          "check": "powershell -NoProfile -Command \"$a = (powercfg /getactivescheme) -replace '.*([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}).*','$1'; if ($a -eq 'e9a42b02-d5df-448d-aa00-03f14749eb61') { exit 0 } else { exit 1 }\""
+          ]
         },
         {
           "id": "disable_wifi_sense",
           "name": "DISABLE WIFI SENSING",
-          "description": "Disables WiFi network sensing and hotspot sharing background features.",
+          "description": "Stops Windows from reporting Wi-Fi hotspots.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -4848,29 +4768,40 @@
                 "SCHEME_CURRENT"
               ]
             }
-          ],
-          "check": "powershell -NoProfile -Command \"$r = powercfg /query SCHEME_CURRENT SUB_VIDEO ADAPTBRIGHT 2>&1; if ($r -match '0x0') { exit 0 } else { exit 1 }\""
+          ]
         },
         {
           "id": "disable_hybrid_sleep",
           "name": "DISABLE HYBRID SLEEP",
-          "description": "Disables hybrid sleep mode that combines sleep and hibernation states.",
+          "description": "Turns off hybrid sleep, which saves the memory to disk while the PC sleeps.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
             {
               "kind": "powercfg",
               "arguments": [
-                "-h",
-                "off"
+                "-setacvalueindex",
+                "SCHEME_CURRENT",
+                "SUB_SLEEP",
+                "HYBRIDSLEEP",
+                "0"
               ]
             },
             {
               "kind": "powercfg",
               "arguments": [
-                "/change",
-                "hybrid-sleep-ac",
+                "-setdcvalueindex",
+                "SCHEME_CURRENT",
+                "SUB_SLEEP",
+                "HYBRIDSLEEP",
                 "0"
+              ]
+            },
+            {
+              "kind": "powercfg",
+              "arguments": [
+                "-setactive",
+                "SCHEME_CURRENT"
               ]
             }
           ],
@@ -4878,25 +4809,36 @@
             {
               "kind": "powercfg",
               "arguments": [
-                "-h",
-                "on"
+                "-setacvalueindex",
+                "SCHEME_CURRENT",
+                "SUB_SLEEP",
+                "HYBRIDSLEEP",
+                "1"
               ]
             },
             {
               "kind": "powercfg",
               "arguments": [
-                "/change",
-                "hybrid-sleep-ac",
+                "-setdcvalueindex",
+                "SCHEME_CURRENT",
+                "SUB_SLEEP",
+                "HYBRIDSLEEP",
                 "1"
               ]
+            },
+            {
+              "kind": "powercfg",
+              "arguments": [
+                "-setactive",
+                "SCHEME_CURRENT"
+              ]
             }
-          ],
-          "check": "powershell -NoProfile -Command \"$h = powercfg /a 2>&1; if ($h -match 'Hybrid Sleep.*:.*Off|hibernation.*not.*available') { exit 0 } else { exit 1 }\""
+          ]
         },
         {
           "id": "power_button_action",
           "name": "POWER BUTTON ACTION",
-          "description": "Sets the power button action to do nothing instead of shutting down.",
+          "description": "The power button does nothing on AC power.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -4926,7 +4868,7 @@
                 "SCHEME_CURRENT",
                 "SUB_BUTTONS",
                 "PBUTTONACTION",
-                "2"
+                "3"
               ]
             },
             {
@@ -4936,8 +4878,7 @@
                 "SCHEME_CURRENT"
               ]
             }
-          ],
-          "check": "powershell -NoProfile -Command \"$r = powercfg /query SCHEME_CURRENT SUB_BUTTONS PBUTTONACTION 2>&1; if ($r -match '0x0') { exit 0 } else { exit 1 }\""
+          ]
         },
         {
           "id": "lid_close_action",
@@ -4982,25 +4923,33 @@
                 "SCHEME_CURRENT"
               ]
             }
-          ],
-          "check": "powershell -NoProfile -Command \"$r = powercfg /query SCHEME_CURRENT SUB_BUTTONS LIDACTION 2>&1; if ($r -match '0x0') { exit 0 } else { exit 1 }\""
+          ]
         },
         {
           "id": "disable_hiberboot",
           "name": "DISABLE HIBERBOOT",
-          "description": "Disables fast startup hybrid boot that uses hibernation for quicker boots.",
+          "description": "Turns off Fast Startup, so every shutdown is a full one. Hibernation itself is not changed.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
             {
-              "kind": "powercfg",
-              "arguments": [
-                "-h",
-                "off"
-              ]
+              "kind": "registry",
+              "hive": "HKLM",
+              "path": "System\\CurrentControlSet\\Control\\Session Manager\\Power",
+              "name": "HiberbootEnabled",
+              "type": "dword",
+              "value": "0"
             }
           ],
           "revert": [
+            {
+              "kind": "registry",
+              "hive": "HKLM",
+              "path": "System\\CurrentControlSet\\Control\\Session Manager\\Power",
+              "name": "HiberbootEnabled",
+              "type": "dword",
+              "value": "1"
+            },
             {
               "kind": "powercfg",
               "arguments": [
@@ -5008,13 +4957,12 @@
                 "on"
               ]
             }
-          ],
-          "check": "powershell -NoProfile -Command \"$h = powercfg /a 2>&1; if ($h -match 'hibernation.*not.*available|Fast Startup') { exit 0 } else { exit 1 }\""
+          ]
         },
         {
           "id": "enable_fast_startup",
           "name": "ENABLE FAST STARTUP",
-          "description": "Enables Windows fast startup hybrid boot for quicker system boot times.",
+          "description": "Turns on Fast Startup. It needs hibernation.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -5042,7 +4990,7 @@
         {
           "id": "disable_wake_timers",
           "name": "DISABLE WAKE TIMERS",
-          "description": "Prevents scheduled system wake timers from waking the computer from sleep.",
+          "description": "Stops scheduled tasks from waking the PC on AC power.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -5082,13 +5030,12 @@
                 "SCHEME_CURRENT"
               ]
             }
-          ],
-          "check": "powershell -NoProfile -Command \"$r = powercfg /query SCHEME_CURRENT SUB_SLEEP RTCWAKE 2>&1; if ($r -match '0x0') { exit 0 } else { exit 1 }\""
+          ]
         },
         {
           "id": "disable_connected_standby",
           "name": "DISABLE CONNECTED STANDBY",
-          "description": "Disables modern standby (S0 low-power idle) for traditional S3 sleep support.",
+          "description": "Asks Windows not to use modern standby. Windows 10 2004 and newer ignore this setting.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -5103,12 +5050,10 @@
           ],
           "revert": [
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "System\\CurrentControlSet\\Control\\Power",
-              "name": "CsEnabled",
-              "type": "dword",
-              "value": "1"
+              "name": "CsEnabled"
             }
           ],
           "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKLM:\\System\\CurrentControlSet\\Control\\Power' -Name 'CsEnabled' -ErrorAction Stop).CsEnabled; if ($v -eq 0) { exit 0 } else { exit 1 } } catch { exit 1 }\""
@@ -5116,7 +5061,7 @@
         {
           "id": "disable_bw_saving",
           "name": "DISABLE BANDWIDTH SAVING",
-          "description": "Disables network bandwidth saving features that limit background throughput.",
+          "description": "Removes the limit that Windows puts on other network traffic while music or video plays.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -5144,7 +5089,7 @@
         {
           "id": "disable_throttle_state",
           "name": "DISABLE THROTTLE STATE",
-          "description": "Prevents OS from lowering processor performance due to thermal or power limits.",
+          "description": "Turns off CPU throttle states on AC power. The PC can still slow the CPU down to protect it from heat.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -5174,7 +5119,7 @@
                 "SCHEME_CURRENT",
                 "SUB_PROCESSOR",
                 "THROTTLING",
-                "1"
+                "2"
               ]
             },
             {
@@ -5184,13 +5129,12 @@
                 "SCHEME_CURRENT"
               ]
             }
-          ],
-          "check": "powershell -NoProfile -Command \"$r = powercfg /qh SCHEME_CURRENT SUB_PROCESSOR THROTTLING 2>&1; if ($r -match 'Current AC Power Setting Index: 0x00000000') { exit 0 } else { exit 1 }\""
+          ]
         },
         {
           "id": "disable_usb_power_save",
           "name": "DISABLE USB POWER SAVING",
-          "description": "Stops USB root hub power management to maintain consistent peripheral connectivity.",
+          "description": "Turns off USB selective suspend, so USB devices are not put to sleep.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -5250,13 +5194,12 @@
                 "SCHEME_CURRENT"
               ]
             }
-          ],
-          "check": "powershell -NoProfile -Command \"$r = powercfg /query SCHEME_CURRENT 2a737441-1930-4402-8d77-b2bebba308a3 48e6b7a6-50f5-4782-a5d4-53bb8f07e226 2>&1; if ($r -match 'Current AC Power Setting Index: 0x00000000') { exit 0 } else { exit 1 }\""
+          ]
         },
         {
           "id": "disable_selective_suspend",
           "name": "DISABLE USB SELECTIVE SUSPEND",
-          "description": "Prevents individual USB devices from entering selective suspend states.",
+          "description": "Turns off selective suspend in the USB driver. Needs a restart.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -5271,12 +5214,10 @@
           ],
           "revert": [
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "System\\CurrentControlSet\\Services\\USB\\Parameters",
-              "name": "DisableSelectiveSuspend",
-              "type": "dword",
-              "value": "0"
+              "name": "DisableSelectiveSuspend"
             }
           ],
           "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKLM:\\System\\CurrentControlSet\\Services\\USB\\Parameters' -Name 'DisableSelectiveSuspend' -ErrorAction Stop).DisableSelectiveSuspend; if ($v -eq 1) { exit 0 } else { exit 1 } } catch { exit 1 }\""
@@ -5284,7 +5225,7 @@
         {
           "id": "usb_dma",
           "name": "USB DMA PROTECTION",
-          "description": "Enables DMA remapping protection for connected USB devices.",
+          "description": "Blocks external devices that do not support DMA protection. Some Thunderbolt or USB4 devices may stop working.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -5310,7 +5251,7 @@
         {
           "id": "disable_sleep",
           "name": "DISABLE SLEEP MODE",
-          "description": "Prevents system from entering low-power sleep states automatically.",
+          "description": "Turns off sleep and hibernation while the PC is on AC power.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -5352,16 +5293,22 @@
               "arguments": [
                 "/change",
                 "hibernate-timeout-ac",
-                "60"
+                "0"
+              ]
+            },
+            {
+              "kind": "powercfg",
+              "arguments": [
+                "/h",
+                "on"
               ]
             }
-          ],
-          "check": "powershell -NoProfile -Command \"$r1 = powercfg /query SCHEME_CURRENT SUB_SLEEP STANDBYIDLE 2>&1; $r2 = powercfg /query SCHEME_CURRENT SUB_SLEEP HIBERNATEIDLE 2>&1; if ($r1 -match '0x0' -and $r2 -match '0x0') { exit 0 } else { exit 1 }\""
+          ]
         },
         {
           "id": "disable_hibernate",
           "name": "DISABLE HIBERNATION",
-          "description": "Removes hiberfil.sys and disables hibernation to reclaim disk space.",
+          "description": "Turns off hibernation and deletes hiberfil.sys to free disk space. Fast Startup stops working too.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -5381,13 +5328,13 @@
                 "on"
               ]
             }
-          ],
-          "check": "powershell -NoProfile -Command \"$r = powercfg /a 2>&1; if ($r -match 'Hibernation has not been enabled|Hibernate.*not.*available') { exit 0 } else { exit 1 }\""
+          ]
         },
         {
           "id": "disable_store_auto",
           "name": "DISABLE STORE AUTO-UPDATE",
           "description": "Prevents Microsoft Store from automatically downloading and installing app updates.",
+          "warning": "Microsoft Store apps then no longer get updates by themselves, and that includes security fixes.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -5402,12 +5349,10 @@
           ],
           "revert": [
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "Software\\Policies\\Microsoft\\WindowsStore",
-              "name": "AutoDownload",
-              "type": "dword",
-              "value": "0"
+              "name": "AutoDownload"
             }
           ],
           "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKLM:\\Software\\Policies\\Microsoft\\WindowsStore' -Name 'AutoDownload' -ErrorAction Stop).'AutoDownload'; if ($v -eq 2) { exit 0 } else { exit 1 } } catch { exit 1 }\""
@@ -5451,13 +5396,12 @@
                 "default"
               ]
             }
-          ],
-          "check": "powershell -NoProfile -Command \"try { $r = netsh interface teredo show state 2>&1; if ($r -match 'disabled') { exit 0 } else { exit 1 } } catch { exit 1 }\""
+          ]
         },
         {
           "id": "disable_ipv6",
           "name": "DISABLE IPV6",
-          "description": "Completely disables IPv6 stack on all network interfaces.",
+          "description": "Turns off IPv6. Microsoft advises preferring IPv4 instead. Needs a restart.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -5472,12 +5416,10 @@
           ],
           "revert": [
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "System\\CurrentControlSet\\Services\\Tcpip6\\Parameters",
-              "name": "DisabledComponents",
-              "type": "dword",
-              "value": "0"
+              "name": "DisabledComponents"
             }
           ],
           "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKLM:\\System\\CurrentControlSet\\Services\\Tcpip6\\Parameters' -Name 'DisabledComponents' -ErrorAction Stop).DisabledComponents; if ($v -eq 255) { exit 0 } else { exit 1 } } catch { exit 1 }\""
@@ -5500,12 +5442,10 @@
           ],
           "revert": [
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "System\\CurrentControlSet\\Services\\Tcpip6\\Parameters",
-              "name": "DisabledComponents",
-              "type": "dword",
-              "value": "0"
+              "name": "DisabledComponents"
             }
           ],
           "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKLM:\\System\\CurrentControlSet\\Services\\Tcpip6\\Parameters' -Name 'DisabledComponents' -ErrorAction Stop).DisabledComponents; if ($v -eq 32) { exit 0 } else { exit 1 } } catch { exit 1 }\""
@@ -5513,27 +5453,32 @@
         {
           "id": "disable_nagle",
           "name": "DISABLE NAGLES ALGORITHM",
-          "description": "Disables Nagle's algorithm for lower TCP latency.",
+          "description": "Windows confirms every received network packet at once (TcpAckFrequency = 1). It does not change Nagle's algorithm itself. Needs a restart.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
             {
-              "kind": "powershell",
-              "script": "Get-ChildItem 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters\\Interfaces' | ForEach-Object { Set-ItemProperty -Path $_.PSPath -Name 'TcpAckFrequency' -Value 1 -Type DWord -Force }"
+              "kind": "registry",
+              "hive": "HKLM",
+              "path": "SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters\\Interfaces\\*",
+              "name": "TcpAckFrequency",
+              "type": "dword",
+              "value": "1"
             }
           ],
           "revert": [
             {
-              "kind": "powershell",
-              "script": "Get-ChildItem 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters\\Interfaces' | ForEach-Object { Remove-ItemProperty -Path $_.PSPath -Name 'TcpAckFrequency' -Force -ErrorAction SilentlyContinue }"
+              "kind": "registry-delete",
+              "hive": "HKLM",
+              "path": "SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters\\Interfaces\\*",
+              "name": "TcpAckFrequency"
             }
-          ],
-          "check": "powershell -NoProfile -Command \"$keys = Get-ChildItem 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters\\Interfaces'; if (-not $keys) { exit 1 }; $ok = 1; foreach ($k in $keys) { $v = (Get-ItemProperty -Path $k.PSPath -Name 'TcpAckFrequency' -ErrorAction SilentlyContinue).TcpAckFrequency; if ($v -ne 1) { $ok = 0; break } }; if ($ok -eq 1) { exit 0 } else { exit 1 }\""
+          ]
         },
         {
           "id": "enable_tcp_nodelay",
           "name": "ENABLE TCP NODELAY",
-          "description": "Enables TCP_NODELAY to send packets immediately without delay.",
+          "description": "Writes TcpNoDelay = 1 in the TCP settings. Most programs decide this themselves, so the effect is not confirmed.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -5559,7 +5504,7 @@
         {
           "id": "disable_rss",
           "name": "DISABLE RSS",
-          "description": "Disables Receive Side Scaling for single-core network processing.",
+          "description": "Turns off Receive Side Scaling, so one CPU core handles the network traffic. Can slow down fast connections.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -5584,16 +5529,15 @@
                 "tcp",
                 "set",
                 "global",
-                "rss=enabled"
+                "rss=default"
               ]
             }
-          ],
-          "check": "powershell -NoProfile -Command \"try { $r = netsh int tcp show global 2>&1; if ($r -match 'RSS\\s+:\\s+disabled') { exit 0 } else { exit 1 } } catch { exit 1 }\""
+          ]
         },
         {
           "id": "disable_rsc",
           "name": "DISABLE RSC",
-          "description": "Disables Receive Segment Coalescing to reduce network latency.",
+          "description": "Turns off Receive Segment Coalescing. The CPU has more work on fast connections.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -5618,16 +5562,15 @@
                 "tcp",
                 "set",
                 "global",
-                "rsc=enabled"
+                "rsc=default"
               ]
             }
-          ],
-          "check": "powershell -NoProfile -Command \"try { $r = netsh int tcp show global 2>&1; if ($r -match 'RSC\\s+:\\s+disabled') { exit 0 } else { exit 1 } } catch { exit 1 }\""
+          ]
         },
         {
           "id": "disable_autotuninglevel",
           "name": "DISABLE AUTOTUNINGLEVEL",
-          "description": "Disables TCP autotuning for consistent network buffer sizes.",
+          "description": "Turns off the automatic TCP window size. Can make downloads much slower.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -5655,13 +5598,12 @@
                 "autotuninglevel=normal"
               ]
             }
-          ],
-          "check": "powershell -NoProfile -Command \"try { $r = netsh int tcp show global 2>&1; if ($r -match 'Auto-Tuning Level\\s+:\\s+disabled') { exit 0 } else { exit 1 } } catch { exit 1 }\""
+          ]
         },
         {
           "id": "disable_qos",
           "name": "DISABLE QOS PACKET SCHEDULER",
-          "description": "Removes the QoS bandwidth limit to allow full network throughput.",
+          "description": "Sets the bandwidth reserved for QoS programs to 0%. Normal downloads do not get faster, because Windows uses the reserve only for such programs.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -5687,19 +5629,25 @@
         {
           "id": "use_cloudflare_dns",
           "name": "USE CLOUDFLARE DNS",
-          "description": "Sets all network adapters to use Cloudflare DNS (1.1.1.1).",
+          "description": "Uses the Cloudflare DNS servers 1.1.1.1 and 1.0.0.1 on physical network adapters. IPv6 DNS servers are not changed.",
           "defaultState": false,
           "requiresAdmin": false,
           "apply": [
             {
               "kind": "powershell",
-              "script": "$adapters = Get-NetAdapter -Physical -ErrorAction SilentlyContinue; foreach ($a in $adapters) { Set-DnsClientServerAddress -InterfaceIndex $a.InterfaceIndex -ServerAddresses ('1.1.1.1','1.0.0.1') -ErrorAction SilentlyContinue }"
+              "script": "function Fail($m) { [Console]::Error.WriteLine($m); exit 1 }; $done = 0; $last = 'No network adapter was found.'; foreach ($a in @(Get-NetAdapter -Physical -ErrorAction SilentlyContinue)) { try { Set-DnsClientServerAddress -InterfaceIndex $a.ifIndex -ServerAddresses ('1.1.1.1','1.0.0.1') -ErrorAction Stop; $done++ } catch { $last = $_.Exception.Message } }; if ($done -eq 0) { Fail $last }; \"DNS set on $done adapter(s).\"",
+              "touches": [
+                "dns"
+              ]
             }
           ],
           "revert": [
             {
               "kind": "powershell",
-              "script": "$adapters = Get-NetAdapter -Physical -ErrorAction SilentlyContinue; foreach ($a in $adapters) { Set-DnsClientServerAddress -InterfaceIndex $a.InterfaceIndex -ResetServerAddresses -ErrorAction SilentlyContinue }"
+              "script": "foreach ($a in @(Get-NetAdapter -Physical -ErrorAction SilentlyContinue)) { $now = (Get-DnsClientServerAddress -InterfaceIndex $a.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue).ServerAddresses -join ','; if ($now -ne '1.1.1.1,1.0.0.1') { continue }; $six = (Get-ItemProperty ('HKLM:\\SYSTEM\\CurrentControlSet\\Services\\Tcpip6\\Parameters\\Interfaces\\' + $a.InterfaceGuid) -ErrorAction SilentlyContinue).NameServer; Set-DnsClientServerAddress -InterfaceIndex $a.ifIndex -ResetServerAddresses -ErrorAction Stop; if ($six) { Set-DnsClientServerAddress -InterfaceIndex $a.ifIndex -ServerAddresses ($six -split '[, ]+') -ErrorAction Stop } }",
+              "touches": [
+                "dns"
+              ]
             }
           ],
           "check": "powershell -NoProfile -Command \"try { $a = Get-NetAdapter -Physical -ErrorAction Stop | Select-Object -First 1; $d = Get-DnsClientServerAddress -InterfaceIndex $a.InterfaceIndex -AddressFamily IPv4 -ErrorAction Stop; if ($d.ServerAddresses -contains '1.1.1.1') { exit 0 } else { exit 1 } } catch { exit 1 }\""
@@ -5707,7 +5655,7 @@
         {
           "id": "disable_ecn",
           "name": "DISABLE ECN",
-          "description": "Disables Explicit Congestion Notification for lower network latency.",
+          "description": "Turns off Explicit Congestion Notification. On many PCs it is already off.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -5732,16 +5680,15 @@
                 "tcp",
                 "set",
                 "global",
-                "ecncapability=enabled"
+                "ecncapability=default"
               ]
             }
-          ],
-          "check": "powershell -NoProfile -Command \"try { $r = netsh int tcp show global 2>&1; if ($r -match 'ECN Capability\\s+:\\s+disabled') { exit 0 } else { exit 1 } } catch { exit 1 }\""
+          ]
         },
         {
           "id": "disable_timestamps",
           "name": "DISABLE TCP TIMESTAMPS",
-          "description": "Disables TCP timestamps for reduced packet overhead.",
+          "description": "Turns off TCP timestamps. On many PCs they are already off.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -5766,11 +5713,10 @@
                 "tcp",
                 "set",
                 "global",
-                "timestamps=enabled"
+                "timestamps=default"
               ]
             }
-          ],
-          "check": "powershell -NoProfile -Command \"try { $r = netsh int tcp show global 2>&1; if ($r -match 'Timestamps\\s+:\\s+disabled') { exit 0 } else { exit 1 } } catch { exit 1 }\""
+          ]
         }
       ]
     },
@@ -6371,7 +6317,7 @@
         {
           "id": "privacy_screenshots",
           "name": "DISABLE SCREENSHOT BORDER ACCESS",
-          "description": "Prevents apps from capturing screenshots without border.",
+          "description": "Stops apps from hiding the coloured border while they capture the screen.",
           "defaultState": false,
           "requiresAdmin": false,
           "apply": [
@@ -6414,12 +6360,10 @@
           ],
           "revert": [
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKCU",
               "path": "Software\\Microsoft\\Windows\\CurrentVersion\\BackgroundAccessApplications",
-              "name": "GlobalUserDisabled",
-              "type": "dword",
-              "value": "0"
+              "name": "GlobalUserDisabled"
             }
           ],
           "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\BackgroundAccessApplications' -Name 'GlobalUserDisabled' -ErrorAction Stop).GlobalUserDisabled; if ($v -eq 1) { exit 0 } else { exit 1 } } catch { exit 1 }\""
@@ -6458,28 +6402,22 @@
           ],
           "revert": [
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "Software\\Policies\\Microsoft\\Windows\\System",
-              "name": "EnableActivityFeed",
-              "type": "dword",
-              "value": "1"
+              "name": "EnableActivityFeed"
             },
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "Software\\Policies\\Microsoft\\Windows\\System",
-              "name": "PublishUserActivities",
-              "type": "dword",
-              "value": "1"
+              "name": "PublishUserActivities"
             },
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "Software\\Policies\\Microsoft\\Windows\\System",
-              "name": "UploadUserActivities",
-              "type": "dword",
-              "value": "1"
+              "name": "UploadUserActivities"
             }
           ],
           "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKLM:\\Software\\Policies\\Microsoft\\Windows\\System' -Name 'EnableActivityFeed' -ErrorAction Stop).EnableActivityFeed; if ($v -eq 0) { exit 0 } else { exit 1 } } catch { exit 1 }\""
@@ -6487,7 +6425,7 @@
         {
           "id": "disable_store_search",
           "name": "DISABLE STORE RECOMMENDED SEARCH",
-          "description": "Removes Microsoft Store app suggestions from Windows search results.",
+          "description": "Turns off web results and suggestions in the taskbar search box, the same setting as DISABLE START BING.",
           "defaultState": false,
           "requiresAdmin": false,
           "apply": [
@@ -6502,12 +6440,10 @@
           ],
           "revert": [
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKCU",
               "path": "Software\\Policies\\Microsoft\\Windows\\Explorer",
-              "name": "DisableSearchBoxSuggestions",
-              "type": "dword",
-              "value": "0"
+              "name": "DisableSearchBoxSuggestions"
             }
           ],
           "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKCU:\\Software\\Policies\\Microsoft\\Windows\\Explorer' -Name 'DisableSearchBoxSuggestions' -ErrorAction Stop).DisableSearchBoxSuggestions; if ($v -eq 1) { exit 0 } else { exit 1 } } catch { exit 1 }\""
@@ -6561,13 +6497,12 @@
               "service": "lfsvc",
               "startup": "manual"
             }
-          ],
-          "check": "powershell -NoProfile -Command \"try { $v=(Get-ItemProperty -Path 'HKLM:\\Software\\Policies\\Microsoft\\Windows\\LocationAndSensors' -Name 'DisableLocation' -ErrorAction Stop).DisableLocation; if ($v -eq 1) { exit 0 } else { exit 1 } } catch { exit 1 }\""
+          ]
         },
         {
           "id": "disable_consumer_features",
           "name": "DISABLE CONSUMER FEATURES",
-          "description": "Blocks pre-installed app suggestions, OEM promotions, and feature management telemetry.",
+          "description": "Turns off suggested apps and apps that Windows installs by itself.",
           "defaultState": false,
           "requiresAdmin": false,
           "apply": [
@@ -6771,7 +6706,7 @@
         {
           "id": "enable_adobe_block",
           "name": "ENABLE ADOBE URL BLOCK LIST",
-          "description": "Blocks Adobe telemetry and analytics domains via URL block list policies.",
+          "description": "Blocks adobe.io, adobe.com and adobe.net in Microsoft Edge, including the normal Adobe website. While it is on, it replaces the first three entries of an existing Edge block list.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -6804,7 +6739,20 @@
             {
               "kind": "registry-delete",
               "hive": "HKLM",
-              "path": "Software\\Policies\\Microsoft\\Edge\\URLBlocklist"
+              "path": "Software\\Policies\\Microsoft\\Edge\\URLBlocklist",
+              "name": "1"
+            },
+            {
+              "kind": "registry-delete",
+              "hive": "HKLM",
+              "path": "Software\\Policies\\Microsoft\\Edge\\URLBlocklist",
+              "name": "2"
+            },
+            {
+              "kind": "registry-delete",
+              "hive": "HKLM",
+              "path": "Software\\Policies\\Microsoft\\Edge\\URLBlocklist",
+              "name": "3"
             }
           ],
           "check": "powershell -NoProfile -Command \"try { $v = Get-ItemProperty -Path 'HKLM:\\Software\\Policies\\Microsoft\\Edge\\URLBlocklist' -ErrorAction Stop; if ($v.'1' -eq '*.adobe.io') { exit 0 } else { exit 1 } } catch { exit 1 }\""
@@ -6812,7 +6760,9 @@
         {
           "id": "disable_windows_ai",
           "name": "DISABLE & REMOVE WINDOWS AI",
-          "description": "Disables Copilot and AI data analysis, removes Copilot/CoreAI app packages, disables the AI fabric service and removes the Recall feature where available. This cannot be undone automatically.",
+          "description": "Turns off Copilot and Recall by policy, removes the Copilot apps, the AI service and the Recall feature where Windows allows it. Removed apps cannot be brought back here.",
+          "warning": "This removes the Copilot apps and the Recall feature. AtomToolBox can put the settings back, but not the removed apps.",
+          "undoNote": "The settings are back. Removed apps and the Recall feature are not. Install Copilot again from the Microsoft Store.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -6849,11 +6799,42 @@
               "value": "1"
             },
             {
+              "kind": "service",
+              "service": "WSAIFabricSvc",
+              "startup": "disabled"
+            },
+            {
               "kind": "powershell",
-              "script": "$ErrorActionPreference='Stop'; Get-AppxPackage -AllUsers '*Copilot*' -ErrorAction SilentlyContinue | Remove-AppxPackage -AllUsers -ErrorAction SilentlyContinue; Get-AppxPackage -AllUsers 'MicrosoftWindows.Client.CoreAI' -ErrorAction SilentlyContinue | Remove-AppxPackage -AllUsers -ErrorAction SilentlyContinue; $svc=Get-Service -Name WSAIFabricSvc -ErrorAction SilentlyContinue; if ($svc) { Set-Service -Name WSAIFabricSvc -StartupType Disabled -ErrorAction SilentlyContinue }; $recall=Get-WindowsOptionalFeature -Online -FeatureName Recall -ErrorAction SilentlyContinue; if ($recall) { Disable-WindowsOptionalFeature -Online -FeatureName Recall -NoRestart -ErrorAction SilentlyContinue | Out-Null }"
+              "script": "$ErrorActionPreference='SilentlyContinue'; $names = '*Copilot*','MicrosoftWindows.Client.CoreAI'; foreach ($n in $names) { Get-AppxPackage -AllUsers $n | Remove-AppxPackage -AllUsers }; foreach ($n in $names) { Get-AppxPackage -AllUsers $n | ForEach-Object { 'Not removed: ' + $_.Name } }; if ((Get-WindowsOptionalFeature -Online -FeatureName Recall).State -eq 'Enabled') { Disable-WindowsOptionalFeature -Online -FeatureName Recall -Remove -NoRestart | Out-Null; if ((Get-WindowsOptionalFeature -Online -FeatureName Recall).State -eq 'Enabled') { 'Not removed: Recall' } }; exit 0",
+              "touches": []
             }
           ],
-          "revert": [],
+          "revert": [
+            {
+              "kind": "registry-delete",
+              "hive": "HKLM",
+              "path": "Software\\Policies\\Microsoft\\Windows\\WindowsAI",
+              "name": "DisableAIDataAnalysis"
+            },
+            {
+              "kind": "registry-delete",
+              "hive": "HKLM",
+              "path": "Software\\Policies\\Microsoft\\Windows\\WindowsCopilot",
+              "name": "TurnOffWindowsCopilot"
+            },
+            {
+              "kind": "registry-delete",
+              "hive": "HKLM",
+              "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer",
+              "name": "SettingsPageVisibility"
+            },
+            {
+              "kind": "registry-delete",
+              "hive": "HKLM",
+              "path": "Software\\Policies\\WindowsNotepad",
+              "name": "DisableAIFeatures"
+            }
+          ],
           "check": "powershell -NoProfile -Command \"try { $v=(Get-ItemProperty -Path 'HKLM:\\Software\\Policies\\Microsoft\\Windows\\WindowsAI' -Name 'DisableAIDataAnalysis' -ErrorAction Stop).DisableAIDataAnalysis; if ($v -eq 1) { exit 0 } else { exit 1 } } catch { exit 1 }\""
         }
       ]
@@ -6937,8 +6918,7 @@
               "kind": "accent",
               "color": "0078D7"
             }
-          ],
-          "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\DWM' -Name 'AccentColor' -ErrorAction Stop).AccentColor; if (('{0:X8}' -f ([int64]$v -band 4294967295)) -eq 'FFD77800') { exit 0 } else { exit 1 } } catch { exit 1 }\""
+          ]
         },
         {
           "id": "accent_teal",
@@ -6957,8 +6937,7 @@
               "kind": "accent",
               "color": "0078D7"
             }
-          ],
-          "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\DWM' -Name 'AccentColor' -ErrorAction Stop).AccentColor; if (('{0:X8}' -f ([int64]$v -band 4294967295)) -eq 'FF878303') { exit 0 } else { exit 1 } } catch { exit 1 }\""
+          ]
         },
         {
           "id": "accent_green",
@@ -6977,8 +6956,7 @@
               "kind": "accent",
               "color": "0078D7"
             }
-          ],
-          "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\DWM' -Name 'AccentColor' -ErrorAction Stop).AccentColor; if (('{0:X8}' -f ([int64]$v -band 4294967295)) -eq 'FF107C10') { exit 0 } else { exit 1 } } catch { exit 1 }\""
+          ]
         },
         {
           "id": "accent_lime",
@@ -6997,8 +6975,7 @@
               "kind": "accent",
               "color": "0078D7"
             }
-          ],
-          "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\DWM' -Name 'AccentColor' -ErrorAction Stop).AccentColor; if (('{0:X8}' -f ([int64]$v -band 4294967295)) -eq 'FF00BA7F') { exit 0 } else { exit 1 } } catch { exit 1 }\""
+          ]
         },
         {
           "id": "accent_gold",
@@ -7017,8 +6994,7 @@
               "kind": "accent",
               "color": "0078D7"
             }
-          ],
-          "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\DWM' -Name 'AccentColor' -ErrorAction Stop).AccentColor; if (('{0:X8}' -f ([int64]$v -band 4294967295)) -eq 'FF00B9FF') { exit 0 } else { exit 1 } } catch { exit 1 }\""
+          ]
         },
         {
           "id": "accent_orange",
@@ -7037,8 +7013,7 @@
               "kind": "accent",
               "color": "0078D7"
             }
-          ],
-          "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\DWM' -Name 'AccentColor' -ErrorAction Stop).AccentColor; if (('{0:X8}' -f ([int64]$v -band 4294967295)) -eq 'FF1050CA') { exit 0 } else { exit 1 } } catch { exit 1 }\""
+          ]
         },
         {
           "id": "accent_red",
@@ -7057,8 +7032,7 @@
               "kind": "accent",
               "color": "0078D7"
             }
-          ],
-          "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\DWM' -Name 'AccentColor' -ErrorAction Stop).AccentColor; if (('{0:X8}' -f ([int64]$v -band 4294967295)) -eq 'FF2311E8') { exit 0 } else { exit 1 } } catch { exit 1 }\""
+          ]
         },
         {
           "id": "accent_pink",
@@ -7077,8 +7051,7 @@
               "kind": "accent",
               "color": "0078D7"
             }
-          ],
-          "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\DWM' -Name 'AccentColor' -ErrorAction Stop).AccentColor; if (('{0:X8}' -f ([int64]$v -band 4294967295)) -eq 'FF8C00E3') { exit 0 } else { exit 1 } } catch { exit 1 }\""
+          ]
         },
         {
           "id": "accent_purple",
@@ -7097,8 +7070,7 @@
               "kind": "accent",
               "color": "0078D7"
             }
-          ],
-          "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\DWM' -Name 'AccentColor' -ErrorAction Stop).AccentColor; if (('{0:X8}' -f ([int64]$v -band 4294967295)) -eq 'FFA94D74') { exit 0 } else { exit 1 } } catch { exit 1 }\""
+          ]
         },
         {
           "id": "accent_gray",
@@ -7117,8 +7089,7 @@
               "kind": "accent",
               "color": "0078D7"
             }
-          ],
-          "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\DWM' -Name 'AccentColor' -ErrorAction Stop).AccentColor; if (('{0:X8}' -f ([int64]$v -band 4294967295)) -eq 'FF484A4C') { exit 0 } else { exit 1 } } catch { exit 1 }\""
+          ]
         },
         {
           "id": "small_icons",
@@ -7136,8 +7107,7 @@
               "value": "1"
             },
             {
-              "kind": "powershell",
-              "script": "Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 1000; Start-Process explorer.exe"
+              "kind": "restart-explorer"
             }
           ],
           "revert": [
@@ -7150,11 +7120,9 @@
               "value": "0"
             },
             {
-              "kind": "powershell",
-              "script": "Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 1000; Start-Process explorer.exe"
+              "kind": "restart-explorer"
             }
-          ],
-          "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced' -Name 'TaskbarSmallIcons' -ErrorAction Stop).TaskbarSmallIcons; if ($v -eq 1) { exit 0 } else { exit 1 } } catch { exit 1 }\""
+          ]
         },
         {
           "id": "taskbar_no_combine",
@@ -7202,12 +7170,10 @@
           ],
           "revert": [
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKCU",
               "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
-              "name": "ShowSecondsInSystemClock",
-              "type": "dword",
-              "value": "0"
+              "name": "ShowSecondsInSystemClock"
             }
           ],
           "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced' -Name 'ShowSecondsInSystemClock' -ErrorAction Stop).ShowSecondsInSystemClock; if ($v -eq 1) { exit 0 } else { exit 1 } } catch { exit 1 }\""
@@ -7391,7 +7357,7 @@
         {
           "id": "disable_rewards",
           "name": "DISABLE BRAVE REWARDS",
-          "description": "Disables Brave Rewards (BAT/crypto earning system) to reduce background tasks and UI clutter.",
+          "description": "Turns off Brave Rewards.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -7406,12 +7372,10 @@
           ],
           "revert": [
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "SOFTWARE\\Policies\\BraveSoftware\\Brave",
-              "name": "BraveRewardsDisabled",
-              "type": "dword",
-              "value": "0"
+              "name": "BraveRewardsDisabled"
             }
           ],
           "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\BraveSoftware\\Brave' -Name 'BraveRewardsDisabled' -ErrorAction Stop).'BraveRewardsDisabled'; if ($v -eq 1) { exit 0 } else { exit 1 } } catch { exit 1 }\""
@@ -7419,7 +7383,7 @@
         {
           "id": "disable_wallet",
           "name": "DISABLE BRAVE WALLET",
-          "description": "Disables the built-in crypto wallet to remove unused UI elements and background services.",
+          "description": "Turns off the built-in crypto wallet.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -7434,12 +7398,10 @@
           ],
           "revert": [
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "SOFTWARE\\Policies\\BraveSoftware\\Brave",
-              "name": "BraveWalletDisabled",
-              "type": "dword",
-              "value": "0"
+              "name": "BraveWalletDisabled"
             }
           ],
           "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\BraveSoftware\\Brave' -Name 'BraveWalletDisabled' -ErrorAction Stop).'BraveWalletDisabled'; if ($v -eq 1) { exit 0 } else { exit 1 } } catch { exit 1 }\""
@@ -7447,7 +7409,7 @@
         {
           "id": "disable_vpn",
           "name": "DISABLE BRAVE VPN",
-          "description": "Disables the Brave VPN feature and removes its promotional UI elements.",
+          "description": "Turns off Brave VPN and its buttons.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -7462,12 +7424,10 @@
           ],
           "revert": [
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "SOFTWARE\\Policies\\BraveSoftware\\Brave",
-              "name": "BraveVPNDisabled",
-              "type": "dword",
-              "value": "0"
+              "name": "BraveVPNDisabled"
             }
           ],
           "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\BraveSoftware\\Brave' -Name 'BraveVPNDisabled' -ErrorAction Stop).'BraveVPNDisabled'; if ($v -eq 1) { exit 0 } else { exit 1 } } catch { exit 1 }\""
@@ -7475,7 +7435,7 @@
         {
           "id": "disable_ai_chat",
           "name": "DISABLE BRAVE AI CHAT",
-          "description": "Disables the Brave Leo AI assistant and chat sidebar to reduce resource usage.",
+          "description": "Turns off the Brave Leo AI assistant.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -7490,12 +7450,10 @@
           ],
           "revert": [
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "SOFTWARE\\Policies\\BraveSoftware\\Brave",
-              "name": "BraveAIChatEnabled",
-              "type": "dword",
-              "value": "1"
+              "name": "BraveAIChatEnabled"
             }
           ],
           "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\BraveSoftware\\Brave' -Name 'BraveAIChatEnabled' -ErrorAction Stop).'BraveAIChatEnabled'; if ($v -eq 0) { exit 0 } else { exit 1 } } catch { exit 1 }\""
@@ -7518,12 +7476,10 @@
           ],
           "revert": [
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "SOFTWARE\\Policies\\BraveSoftware\\Brave",
-              "name": "BraveStatsPingEnabled",
-              "type": "dword",
-              "value": "1"
+              "name": "BraveStatsPingEnabled"
             }
           ],
           "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\BraveSoftware\\Brave' -Name 'BraveStatsPingEnabled' -ErrorAction Stop).'BraveStatsPingEnabled'; if ($v -eq 0) { exit 0 } else { exit 1 } } catch { exit 1 }\""
@@ -7531,7 +7487,7 @@
         {
           "id": "disable_metrics",
           "name": "DISABLE METRICS REPORTING",
-          "description": "Disables Chromium metrics reporting to prevent data collection and background uploads.",
+          "description": "Stops Brave from sending usage and crash reports.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -7546,12 +7502,10 @@
           ],
           "revert": [
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "SOFTWARE\\Policies\\BraveSoftware\\Brave",
-              "name": "MetricsReportingEnabled",
-              "type": "dword",
-              "value": "1"
+              "name": "MetricsReportingEnabled"
             }
           ],
           "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\BraveSoftware\\Brave' -Name 'MetricsReportingEnabled' -ErrorAction Stop).'MetricsReportingEnabled'; if ($v -eq 0) { exit 0 } else { exit 1 } } catch { exit 1 }\""
@@ -7574,12 +7528,10 @@
           ],
           "revert": [
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "SOFTWARE\\Policies\\BraveSoftware\\Brave",
-              "name": "SearchSuggestEnabled",
-              "type": "dword",
-              "value": "1"
+              "name": "SearchSuggestEnabled"
             }
           ],
           "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\BraveSoftware\\Brave' -Name 'SearchSuggestEnabled' -ErrorAction Stop).'SearchSuggestEnabled'; if ($v -eq 0) { exit 0 } else { exit 1 } } catch { exit 1 }\""
@@ -7587,7 +7539,7 @@
         {
           "id": "disable_error_pages",
           "name": "DISABLE ALTERNATE ERROR PAGES",
-          "description": "Disables Brave's custom error pages and DNS error pages.",
+          "description": "Brave no longer uses a web service to suggest pages when an address does not work.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -7602,12 +7554,10 @@
           ],
           "revert": [
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "SOFTWARE\\Policies\\BraveSoftware\\Brave",
-              "name": "AlternateErrorPagesEnabled",
-              "type": "dword",
-              "value": "1"
+              "name": "AlternateErrorPagesEnabled"
             }
           ],
           "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\BraveSoftware\\Brave' -Name 'AlternateErrorPagesEnabled' -ErrorAction Stop).'AlternateErrorPagesEnabled'; if ($v -eq 0) { exit 0 } else { exit 1 } } catch { exit 1 }\""
@@ -7615,7 +7565,7 @@
         {
           "id": "disable_network_prediction",
           "name": "DISABLE NETWORK PREDICTION",
-          "description": "Stops pre-loading and pre-resolving of web pages to reduce network traffic and CPU usage.",
+          "description": "Stops loading pages in advance. Pages may open more slowly.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -7630,12 +7580,10 @@
           ],
           "revert": [
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "SOFTWARE\\Policies\\BraveSoftware\\Brave",
-              "name": "NetworkPredictionOptions",
-              "type": "dword",
-              "value": "1"
+              "name": "NetworkPredictionOptions"
             }
           ],
           "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\BraveSoftware\\Brave' -Name 'NetworkPredictionOptions' -ErrorAction Stop).'NetworkPredictionOptions'; if ($v -eq 2) { exit 0 } else { exit 1 } } catch { exit 1 }\""
@@ -7658,12 +7606,10 @@
           ],
           "revert": [
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "SOFTWARE\\Policies\\BraveSoftware\\Brave",
-              "name": "BackgroundModeEnabled",
-              "type": "dword",
-              "value": "1"
+              "name": "BackgroundModeEnabled"
             }
           ],
           "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\BraveSoftware\\Brave' -Name 'BackgroundModeEnabled' -ErrorAction Stop).'BackgroundModeEnabled'; if ($v -eq 0) { exit 0 } else { exit 1 } } catch { exit 1 }\""
@@ -7671,7 +7617,7 @@
         {
           "id": "disable_sync",
           "name": "DISABLE SYNC",
-          "description": "Disables Brave Sync to prevent cloud data synchronization and background sync tasks.",
+          "description": "Turns off Brave Sync.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -7686,12 +7632,10 @@
           ],
           "revert": [
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "SOFTWARE\\Policies\\BraveSoftware\\Brave",
-              "name": "SyncDisabled",
-              "type": "dword",
-              "value": "0"
+              "name": "SyncDisabled"
             }
           ],
           "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\BraveSoftware\\Brave' -Name 'SyncDisabled' -ErrorAction Stop).'SyncDisabled'; if ($v -eq 1) { exit 0 } else { exit 1 } } catch { exit 1 }\""
@@ -7699,7 +7643,7 @@
         {
           "id": "disable_password_manager",
           "name": "DISABLE PASSWORD MANAGER",
-          "description": "Disables the built-in password manager and autofill prompts.",
+          "description": "Stops Brave from offering to save passwords.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -7714,12 +7658,10 @@
           ],
           "revert": [
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "SOFTWARE\\Policies\\BraveSoftware\\Brave",
-              "name": "PasswordManagerEnabled",
-              "type": "dword",
-              "value": "1"
+              "name": "PasswordManagerEnabled"
             }
           ],
           "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\BraveSoftware\\Brave' -Name 'PasswordManagerEnabled' -ErrorAction Stop).'PasswordManagerEnabled'; if ($v -eq 0) { exit 0 } else { exit 1 } } catch { exit 1 }\""
@@ -7727,7 +7669,7 @@
         {
           "id": "disable_autofill_address",
           "name": "DISABLE AUTOFILL ADDRESS",
-          "description": "Stops automatic address form filling to reduce data exposure and UI clutter.",
+          "description": "Stops Brave from filling in addresses.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -7742,12 +7684,10 @@
           ],
           "revert": [
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "SOFTWARE\\Policies\\BraveSoftware\\Brave",
-              "name": "AutofillAddressEnabled",
-              "type": "dword",
-              "value": "1"
+              "name": "AutofillAddressEnabled"
             }
           ],
           "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\BraveSoftware\\Brave' -Name 'AutofillAddressEnabled' -ErrorAction Stop).'AutofillAddressEnabled'; if ($v -eq 0) { exit 0 } else { exit 1 } } catch { exit 1 }\""
@@ -7755,7 +7695,7 @@
         {
           "id": "disable_autofill_card",
           "name": "DISABLE AUTOFILL CREDIT CARD",
-          "description": "Disables credit card autofill to improve security and reduce UI clutter.",
+          "description": "Stops Brave from filling in payment cards.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -7770,12 +7710,10 @@
           ],
           "revert": [
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "SOFTWARE\\Policies\\BraveSoftware\\Brave",
-              "name": "AutofillCreditCardEnabled",
-              "type": "dword",
-              "value": "1"
+              "name": "AutofillCreditCardEnabled"
             }
           ],
           "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\BraveSoftware\\Brave' -Name 'AutofillCreditCardEnabled' -ErrorAction Stop).'AutofillCreditCardEnabled'; if ($v -eq 0) { exit 0 } else { exit 1 } } catch { exit 1 }\""
@@ -7798,12 +7736,10 @@
           ],
           "revert": [
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "SOFTWARE\\Policies\\BraveSoftware\\Brave",
-              "name": "HomepageIsNewTabPage",
-              "type": "dword",
-              "value": "0"
+              "name": "HomepageIsNewTabPage"
             }
           ],
           "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\BraveSoftware\\Brave' -Name 'HomepageIsNewTabPage' -ErrorAction Stop).'HomepageIsNewTabPage'; if ($v -eq 1) { exit 0 } else { exit 1 } } catch { exit 1 }\""
@@ -7826,12 +7762,10 @@
           ],
           "revert": [
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "SOFTWARE\\Policies\\BraveSoftware\\Brave",
-              "name": "RestoreOnStartup",
-              "type": "dword",
-              "value": "1"
+              "name": "RestoreOnStartup"
             }
           ],
           "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\BraveSoftware\\Brave' -Name 'RestoreOnStartup' -ErrorAction Stop).'RestoreOnStartup'; if ($v -eq 5) { exit 0 } else { exit 1 } } catch { exit 1 }\""
@@ -7854,12 +7788,10 @@
           ],
           "revert": [
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "SOFTWARE\\Policies\\BraveSoftware\\Brave",
-              "name": "SafeBrowsingEnabled",
-              "type": "dword",
-              "value": "0"
+              "name": "SafeBrowsingEnabled"
             }
           ],
           "check": "powershell -NoProfile -Command \"try { $v = (Get-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\BraveSoftware\\Brave' -Name 'SafeBrowsingEnabled' -ErrorAction Stop).'SafeBrowsingEnabled'; if ($v -eq 1) { exit 0 } else { exit 1 } } catch { exit 1 }\""
@@ -7867,7 +7799,7 @@
         {
           "id": "enable_https_only",
           "name": "ENABLE HTTPS ONLY MODE",
-          "description": "Forces all connections to use HTTPS encryption and warns on insecure HTTP sites.",
+          "description": "Always uses HTTPS and warns before opening an insecure site.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -7893,7 +7825,7 @@
         {
           "id": "apply_all_debloat",
           "name": "APPLY ALL DEBLOAT SETTINGS",
-          "description": "One-click applies all Brave debloat and security settings simultaneously.",
+          "description": "Applies all 18 Brave settings on this page at once. This includes turning off sync, autofill and saving passwords.",
           "defaultState": false,
           "requiresAdmin": true,
           "apply": [
@@ -8044,140 +7976,106 @@
           ],
           "revert": [
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "SOFTWARE\\Policies\\BraveSoftware\\Brave",
-              "name": "BraveRewardsDisabled",
-              "type": "dword",
-              "value": "0"
+              "name": "BraveRewardsDisabled"
             },
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "SOFTWARE\\Policies\\BraveSoftware\\Brave",
-              "name": "BraveWalletDisabled",
-              "type": "dword",
-              "value": "0"
+              "name": "BraveWalletDisabled"
             },
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "SOFTWARE\\Policies\\BraveSoftware\\Brave",
-              "name": "BraveVPNDisabled",
-              "type": "dword",
-              "value": "0"
+              "name": "BraveVPNDisabled"
             },
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "SOFTWARE\\Policies\\BraveSoftware\\Brave",
-              "name": "BraveAIChatEnabled",
-              "type": "dword",
-              "value": "1"
+              "name": "BraveAIChatEnabled"
             },
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "SOFTWARE\\Policies\\BraveSoftware\\Brave",
-              "name": "BraveStatsPingEnabled",
-              "type": "dword",
-              "value": "1"
+              "name": "BraveStatsPingEnabled"
             },
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "SOFTWARE\\Policies\\BraveSoftware\\Brave",
-              "name": "MetricsReportingEnabled",
-              "type": "dword",
-              "value": "1"
+              "name": "MetricsReportingEnabled"
             },
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "SOFTWARE\\Policies\\BraveSoftware\\Brave",
-              "name": "SearchSuggestEnabled",
-              "type": "dword",
-              "value": "1"
+              "name": "SearchSuggestEnabled"
             },
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "SOFTWARE\\Policies\\BraveSoftware\\Brave",
-              "name": "AlternateErrorPagesEnabled",
-              "type": "dword",
-              "value": "1"
+              "name": "AlternateErrorPagesEnabled"
             },
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "SOFTWARE\\Policies\\BraveSoftware\\Brave",
-              "name": "NetworkPredictionOptions",
-              "type": "dword",
-              "value": "1"
+              "name": "NetworkPredictionOptions"
             },
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "SOFTWARE\\Policies\\BraveSoftware\\Brave",
-              "name": "BackgroundModeEnabled",
-              "type": "dword",
-              "value": "1"
+              "name": "BackgroundModeEnabled"
             },
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "SOFTWARE\\Policies\\BraveSoftware\\Brave",
-              "name": "SyncDisabled",
-              "type": "dword",
-              "value": "0"
+              "name": "SyncDisabled"
             },
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "SOFTWARE\\Policies\\BraveSoftware\\Brave",
-              "name": "PasswordManagerEnabled",
-              "type": "dword",
-              "value": "1"
+              "name": "PasswordManagerEnabled"
             },
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "SOFTWARE\\Policies\\BraveSoftware\\Brave",
-              "name": "AutofillAddressEnabled",
-              "type": "dword",
-              "value": "1"
+              "name": "AutofillAddressEnabled"
             },
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "SOFTWARE\\Policies\\BraveSoftware\\Brave",
-              "name": "AutofillCreditCardEnabled",
-              "type": "dword",
-              "value": "1"
+              "name": "AutofillCreditCardEnabled"
             },
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "SOFTWARE\\Policies\\BraveSoftware\\Brave",
-              "name": "HomepageIsNewTabPage",
-              "type": "dword",
-              "value": "0"
+              "name": "HomepageIsNewTabPage"
             },
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "SOFTWARE\\Policies\\BraveSoftware\\Brave",
-              "name": "RestoreOnStartup",
-              "type": "dword",
-              "value": "1"
+              "name": "RestoreOnStartup"
             },
             {
-              "kind": "registry",
+              "kind": "registry-delete",
               "hive": "HKLM",
               "path": "SOFTWARE\\Policies\\BraveSoftware\\Brave",
-              "name": "SafeBrowsingEnabled",
-              "type": "dword",
-              "value": "0"
+              "name": "SafeBrowsingEnabled"
             },
             {
               "kind": "registry-delete",

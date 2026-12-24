@@ -88,9 +88,11 @@ public sealed class InstalledAppsViewModel : PageViewModel
     ];
 
     private readonly IInstalledAppService _apps;
+    private readonly Debouncer _filterDelay;
     private readonly Action<string, string?> _toast;
     private List<InstalledApp> _all = [];
     private List<InstalledApp> _filtered = [];
+    private readonly Dictionary<InstalledApp, InstalledAppRowViewModel> _rows = [];
     private int _offset;
     private string _selectedTab = "all";
     private string _filterText = "";
@@ -110,6 +112,7 @@ public sealed class InstalledAppsViewModel : PageViewModel
             new InstalledTabViewModel("user", "USER", SelectTab)
         ];
         LoadMoreCommand = new RelayCommand(LoadMore);
+        _filterDelay = new Debouncer(Render);
     }
 
     public ObservableCollection<InstalledTabViewModel> Tabs { get; }
@@ -125,21 +128,35 @@ public sealed class InstalledAppsViewModel : PageViewModel
         {
             if (Set(ref _filterText, value))
             {
-                _offset = 0;
-                Render();
+                _filterDelay.Trigger();
             }
+        }
+    }
+
+    /// <summary>A filter from an earlier visit would hide apps, so every visit starts with the whole list.</summary>
+    public override void Activate()
+    {
+        FilterText = "";
+        if (_selectedTab != "all")
+        {
+            SelectTab("all");
         }
     }
 
     public override async Task LoadAsync()
     {
-        IsBusy = true;
+        IsBusy = _all.Count == 0; // Later visits show the list they have while a new one is read.
         BusyText = "FETCHING INSTALLED PACKAGES...";
         try
         {
-            _all = (await _apps.ListAsync()).ToList();
-            RebuildCounts();
-            Render();
+            Show(await _apps.ListAsync(new Progress<IReadOnlyList<InstalledApp>>(desktop =>
+            {
+                if (_all.Count == 0)
+                {
+                    Show(desktop); // On a later visit the whole list is already there.
+                }
+                BusyText = "READING WINDOWS STORE APPS...";
+            })));
         }
         catch (Exception ex)
         {
@@ -150,6 +167,21 @@ public sealed class InstalledAppsViewModel : PageViewModel
             IsBusy = false;
             BusyText = "";
         }
+    }
+
+    private void Show(IReadOnlyList<InstalledApp> apps)
+    {
+        if (_all.Count > 0 && _all.SequenceEqual(apps))
+        {
+            return;
+        }
+        _all = apps.ToList();
+        foreach (var gone in _rows.Keys.Except(_all).ToArray())
+        {
+            _rows.Remove(gone);
+        }
+        RebuildCounts();
+        Render();
     }
 
     private void RebuildCounts()
@@ -207,9 +239,19 @@ public sealed class InstalledAppsViewModel : PageViewModel
         var end = Math.Min(_offset + PageSize, _filtered.Count);
         for (var i = _offset; i < end; i++)
         {
-            Rows.Add(new InstalledAppRowViewModel(_filtered[i], UninstallAsync));
+            // The same row again after filtering, so "UNINSTALLING..." does not disappear.
+            if (!_rows.TryGetValue(_filtered[i], out var row))
+            {
+                _rows[_filtered[i]] = row = new InstalledAppRowViewModel(_filtered[i], UninstallAsync);
+            }
+            Rows.Add(row);
         }
         _offset = end;
+        ShowCount();
+    }
+
+    private void ShowCount()
+    {
         HasMore = _offset < _filtered.Count;
         ShowingText = $"{Math.Min(_offset, _filtered.Count)} / {_filtered.Count}";
         Raise(nameof(ShowingText));
@@ -221,7 +263,8 @@ public sealed class InstalledAppsViewModel : PageViewModel
     private async Task<ActionOutcome> UninstallAsync(InstalledApp app)
     {
         if (System.Windows.MessageBox.Show(
-                $"Uninstall {app.Name}?",
+                $"Uninstall {app.Name}?" +
+                (app.PerUser ? "\n\nThis app was installed for your account only. Its uninstaller runs without administrator rights." : ""),
                 "Atom ToolBox",
                 System.Windows.MessageBoxButton.YesNo,
                 System.Windows.MessageBoxImage.Question) != System.Windows.MessageBoxResult.Yes)
@@ -229,13 +272,19 @@ public sealed class InstalledAppsViewModel : PageViewModel
             return new ActionOutcome(true, "CANCELLED");
         }
 
-        var result = await _apps.UninstallAsync(app);
+        var result = await RunningChanges.Run("UNINSTALL " + app.Name, () => _apps.UninstallAsync(app));
         if (result.Ok)
         {
             _toast("APPLICATION UNINSTALLED", app.Name);
-            _all.RemoveAll(a => ReferenceEquals(a, app));
+            _all.Remove(app);
+            _filtered.Remove(app);
+            _rows.Remove(app, out var row);
+            if (row is not null && Rows.Remove(row))
+            {
+                _offset--;
+            }
             RebuildCounts();
-            Render();
+            ShowCount();
         }
         else
         {

@@ -5,7 +5,7 @@ namespace Atom.Toolbox.Application.Abstractions;
 
 public sealed record MonitorProcess(int Pid, string Name, long MemoryMb);
 
-public sealed record BlockedApplication(string Executable, DateTimeOffset BlockedAt, bool HadDebugger);
+public sealed record BlockedApplication(string Executable, DateTimeOffset BlockedAt, bool HadDebugger, bool IsActive);
 
 public interface IMonitorService
 {
@@ -22,6 +22,9 @@ public interface IHistoryService
     IReadOnlyList<HistoryEntry> Entries { get; }
     void Add(HistoryEntry entry);
     void Clear();
+
+    /// <summary>A question the user must answer before this entry is undone, or null.</summary>
+    string? Question(HistoryEntry entry);
 
     /// <summary>Undoes the change. On success the entry is removed from the history.</summary>
     Task<OperationResult> RevertAsync(HistoryEntry entry, IProgress<string>? log = null, CancellationToken cancellationToken = default);

@@ -25,10 +25,10 @@ public sealed class FixesViewModel : PageViewModel
             [
                 new ActionRowViewModel(
                     "DISPLAY REFRESH RESET",
-                    "Clears stale monitor configuration, re-applies the current refresh rate for every active display, restores the display broker and raises the TDR delay. Use this when Windows keeps falling back to 60 Hz.",
+                    "Deletes the saved monitor configuration, saves the current refresh rate of every active display again and restores the display broker. Use this when Windows keeps falling back to 60 Hz.",
                     "RUN FIX",
                     () => ConfirmThen("DISPLAY REFRESH RESET",
-                        "This rewrites the current display mode for all monitors and restarts the display broker.\n\nContinue?",
+                        "This deletes the saved arrangement, scaling and modes of all monitors, then saves the current mode again.\nYou may have to arrange and scale your monitors again after a restart. It cannot be undone.\n\nContinue?",
                         _fixes.RepairDisplayAsync)),
                 new ActionRowViewModel(
                     "NVIDIA CONTROL PANEL",
@@ -48,10 +48,10 @@ public sealed class FixesViewModel : PageViewModel
             [
                 new ActionRowViewModel(
                     "WINDOWS UPDATE",
-                    "Stops the update stack, removes the SoftwareDistribution and catroot2 caches, clears update policy blocks and starts wuauserv, BITS and cryptographic services again.",
+                    "Full Windows Update component reset: stops the update stack, renames the SoftwareDistribution and catroot2 caches, clears the BITS queue, restores service permissions and default start types, resets the WinHTTP proxy, clears update policy blocks, re-registers the update libraries and starts a new scan.",
                     "RESET UPDATE",
                     () => ConfirmThen("WINDOWS UPDATE",
-                        "This clears the downloaded update cache and restarts Windows Update services.\n\nContinue?",
+                        "This resets every Windows Update component, clears the downloaded update cache, resets the system proxy (WinHTTP) and removes update policies (including WSUS settings and update blocks you set).\nWindows Update is switched on again if it was off.\n\nContinue?",
                         _fixes.RepairWindowsUpdateAsync)),
                 new ActionRowViewModel(
                     "COMPONENT STORE / SFC",
@@ -62,17 +62,17 @@ public sealed class FixesViewModel : PageViewModel
                         _fixes.RepairComponentStoreAsync)),
                 new ActionRowViewModel(
                     "WMI REPOSITORY",
-                    "Verifies the WMI repository, attempts a salvage if it is inconsistent and restarts the Windows Management Instrumentation service. Fixes many broken Settings and installer errors.",
+                    "Verifies the WMI repository, salvages it if it is inconsistent, restarts the WMI service and rebuilds the performance counters. Fixes many broken Settings, Task Manager and installer errors.",
                     "RUN FIX",
                     () => ConfirmThen("WMI REPOSITORY",
                         "This checks and may salvage the WMI repository, then restarts the WMI service.\n\nContinue?",
                         _fixes.RepairWmiAsync)),
                 new ActionRowViewModel(
                     "WINDOWS SECURITY",
-                    "Starts Defender, Security Center and related services, removes anti-malware policy blocks, re-enables real-time monitoring and re-registers the Security app.",
+                    "Starts Defender, Security Center and related services, removes anti-malware and real-time protection policy blocks, re-enables real-time, behaviour and download scanning, re-registers the Windows Security app and updates the definitions.",
                     "RUN FIX",
                     () => ConfirmThen("WINDOWS SECURITY",
-                        "This re-enables Windows Security services and real-time protection where policy allows.\n\nContinue?",
+                        "This removes Defender policies that switch protection off, and switches real-time, behaviour and download scanning on again.\n\nContinue?",
                         _fixes.RepairSecurityAsync))
             ]
         });
@@ -85,27 +85,25 @@ public sealed class FixesViewModel : PageViewModel
             [
                 new ActionRowViewModel(
                     "WINDOWS SEARCH",
-                    "Removes search policy blocks, rebuilds the index store, repairs the Search packages and restarts Windows Search and Explorer.",
+                    "Removes search policies and blocks on the search programs, allows background apps, rebuilds the index, repairs the Search packages and restarts Windows Search and Explorer.",
                     "RUN FIX",
                     () => ConfirmThen("WINDOWS SEARCH",
-                        "This deletes the search index and restarts Explorer and Windows Search.\nThe index will rebuild in the background.\n\nContinue?",
+                        "This deletes the search index and all Windows Search policies, allows apps to run in the background again, and restarts Explorer and Windows Search.\nThe index will rebuild in the background.\n\nContinue?",
                         _fixes.RepairSearchAsync)),
                 new ActionRowViewModel(
                     "BLUETOOTH",
-                    "Restores Bluetooth services and drivers, clears radio policy blocks and re-enables Bluetooth devices. Restart if the adapter or radio is still missing.",
+                    "Restores Bluetooth services and drivers, clears Bluetooth and wireless policies, re-enables Bluetooth devices and turns their USB power saving off. Restart if the adapter or radio is still missing.",
                     "RUN FIX",
                     () => ConfirmThen("BLUETOOTH",
-                        "This restarts Bluetooth services and re-enables matching devices.\n\nContinue?",
+                        "This sets the Bluetooth services and drivers to their start types again, removes Bluetooth and wireless policies, enables Bluetooth devices and other USB devices of the same chip makers, and turns their USB power saving off.\n\nContinue?",
                         _fixes.RepairBluetoothAsync)),
                 new ActionRowViewModel(
                     "MICROPHONE ACCESS",
                     "Clears microphone policy blocks and opens the Windows privacy page. Turn on Microphone Access and app access there. No reboot is needed.",
                     "OPEN SETTINGS",
-                    async () =>
-                    {
-                        var result = await _fixes.OpenMicrophoneAsync().ConfigureAwait(true);
-                        return new ActionOutcome(result.Ok, result.Message);
-                    }),
+                    () => ConfirmThen("MICROPHONE ACCESS",
+                        "This removes the policy that blocks the microphone for apps, then opens the Windows privacy page.\n\nContinue?",
+                        _fixes.OpenMicrophoneAsync)),
                 new ActionRowViewModel(
                     "DEVICE RESCAN",
                     "Rescans Plug and Play, re-enables every device reporting an error and starts the device installation services. Useful after driver cleanup or a stripped custom image.",
@@ -115,10 +113,10 @@ public sealed class FixesViewModel : PageViewModel
                         _fixes.RepairDevicesAsync)),
                 new ActionRowViewModel(
                     "TIME SYNC",
-                    "Restarts Windows Time, points it at time.windows.com and forces a clock resynchronization. Fixes broken certificates, sign-ins and update checks caused by clock drift.",
+                    "Restarts Windows Time, sets reliable time servers and forces a resynchronization. If that fails it re-registers the time service and tries again. Fixes broken certificates, sign-ins and update checks caused by clock drift.",
                     "SYNC",
                     () => ConfirmThen("TIME SYNC",
-                        "This changes the time source to time.windows.com and resynchronizes the clock.\n\nContinue?",
+                        "This sets the time servers to time.windows.com, time.cloudflare.com and pool.ntp.org instead of the ones used now, and synchronizes the clock.\nOn a company PC the clock then no longer follows the company's server.\n\nContinue?",
                         _fixes.RepairTimeAsync))
             ]
         });
@@ -131,21 +129,21 @@ public sealed class FixesViewModel : PageViewModel
             [
                 new ActionRowViewModel(
                     "MICROSOFT STORE",
-                    "Starts the Store and AppX services, re-registers the Store package and clears its cache. Fixes Store pages that fail to load or apps that will not install.",
+                    "Restores the Store, AppX, licensing and Delivery Optimization services, removes Store block policies, clears the Store cache, re-registers the Store, purchase and App Installer packages and reinstalls the Store if it is missing. Fixes pages that will not load and downloads that never start.",
                     "RUN FIX",
                     () => ConfirmThen("MICROSOFT STORE",
-                        "This refreshes the Store package and clears its cache. The Store may close briefly.\n\nContinue?",
+                        "This refreshes the Store package, clears its cache and removes policies that block the Store. The Store may close briefly.\n\nContinue?",
                         _fixes.RepairStoreAsync)),
                 new ActionRowViewModel(
                     "SHELL & ICON CACHE",
                     "Restarts Explorer, rebuilds icon and thumbnail caches, clears the font cache and re-registers the shell and Start menu packages. Fixes blank icons and a frozen taskbar.",
                     "REBUILD",
                     () => ConfirmThen("SHELL & ICON CACHE",
-                        "Explorer will restart and the desktop will flash briefly.\n\nContinue?",
+                        "This deletes the icon, thumbnail and font caches. Explorer restarts, open folder windows close and the desktop flashes briefly.\n\nContinue?",
                         _fixes.RepairShellAsync)),
                 new ActionRowViewModel(
                     "AUDIO SERVICES",
-                    "Starts AudioEndpointBuilder and Audiosrv, re-enables audio devices in error and rescans for missing sound hardware. Fixes no-output and missing-device problems.",
+                    "Fully restarts the Windows audio stack (audio graph, endpoint builder and audio service), restarts vendor audio services, re-enables audio devices and effects in error and rescans for missing sound hardware. Fixes no-output, crackling and missing-device problems.",
                     "RUN FIX",
                     () => ConfirmThen("AUDIO SERVICES",
                         "This restarts the Windows audio stack and re-enables audio devices.\n\nContinue?",
@@ -155,7 +153,7 @@ public sealed class FixesViewModel : PageViewModel
                     "Starts the Print Spooler, clears stuck print jobs, re-enables printer devices and rescans the device tree. Fixes printers that disappear or jobs that never leave the queue.",
                     "RUN FIX",
                     () => ConfirmThen("PRINT SPOOLER",
-                        "This restarts the spooler and deletes all queued print jobs.\n\nContinue?",
+                        "This deletes all queued print jobs, restarts the spooler and lets it start with Windows.\n\nContinue?",
                         _fixes.RepairPrintAsync)),
                 new ActionRowViewModel(
                     "XBOX & GAMING SERVICES",
@@ -175,19 +173,21 @@ public sealed class FixesViewModel : PageViewModel
             [
                 new ActionRowViewModel(
                     "NETWORK & WI-FI RESET",
-                    "Enables every network adapter, turns on WLAN AutoConfig, resets Winsock and TCP/IP, flushes DNS and RESETS WINDOWS FIREWALL TO DEFAULTS (all custom firewall rules are deleted). Restart Windows afterwards.",
+                    "Enables every network adapter, turns on WLAN AutoConfig, resets Winsock, TCP/IP, the proxy and TCP auto-tuning, restores the DHCP and DNS services, deletes fixed IP addresses and DNS servers, flushes DNS and ARP caches and RESETS WINDOWS FIREWALL TO DEFAULTS (all custom firewall rules are deleted). Restart Windows afterwards.",
                     "RUN FIX",
                     () => ConfirmThen("NETWORK & WI-FI RESET",
                         "WARNING: this also resets Windows Firewall to its defaults.\n" +
                         "Every custom firewall rule, including rules added by other apps, is DELETED. AtomToolBox cannot restore them.\n\n" +
-                        "It also resets the network stack and briefly disconnects all connections. Restart Windows afterwards.\n\nContinue?",
+                        "It also resets the network stack: fixed IP addresses, DNS servers you entered and proxy settings are LOST. " +
+                        "Write them down first. Network adapters you switched off are switched on, and VPN or security programs may need a repair.\n\n" +
+                        "All connections drop for a moment. Restart Windows afterwards.\n\nContinue?",
                         _fixes.ResetNetworkAsync)),
                 new ActionRowViewModel(
                     "PAGE FILE",
                     "Enables the automatic managed page file. This can stop paging-related crashes and out-of-memory failures after the next restart.",
                     "ENABLE",
                     () => ConfirmThen("PAGE FILE",
-                        "This enables the automatic managed page file.\nRestart Windows to apply it.\n\nContinue?",
+                        "This lets Windows manage the page file. Page file sizes you set yourself are no longer used.\nRestart Windows to apply it.\n\nContinue?",
                         _fixes.EnablePageFileAsync))
             ]
         });
@@ -207,7 +207,7 @@ public sealed class FixesViewModel : PageViewModel
 
         try
         {
-            var result = await action(CancellationToken.None).ConfigureAwait(true);
+            var result = await RunningChanges.Run(title, () => action(CancellationToken.None));
             return new ActionOutcome(result.Ok, result.Message);
         }
         catch (Exception ex)

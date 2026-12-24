@@ -11,8 +11,9 @@ public static class TweakActionKinds
     public const string Process = "process";
     public const string PowerShell = "powershell";
     public const string Accent = "accent";
-    public const string Batch = "batch";
-    public const string Shell = "shell";
+
+    /// <summary>Changes no setting; the taskbar only shows some values after an Explorer restart.</summary>
+    public const string RestartExplorer = "restart-explorer";
 }
 
 /// <summary>
@@ -34,6 +35,12 @@ public sealed class TweakAction
     public IReadOnlyList<string>? Arguments { get; init; }
     public string? Script { get; init; }
     public string? Color { get; init; }
+
+    /// <summary>
+    /// Only for scripts: the settings the script changes, in the form of <c>TweakTargets</c>
+    /// ("dns", "reg|HKLM|path|name"). An empty list means it changes nothing that can be put back.
+    /// </summary>
+    public IReadOnlyList<string>? Touches { get; init; }
 
     public bool WritesMachineState =>
         Kind is TweakActionKinds.Registry or TweakActionKinds.RegistryDelete &&

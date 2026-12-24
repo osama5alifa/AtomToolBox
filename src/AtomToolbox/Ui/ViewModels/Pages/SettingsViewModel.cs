@@ -14,6 +14,7 @@ public sealed class SettingsViewModel : PageViewModel
     private readonly Func<AppTheme, Task> _applyTheme;
     private readonly Action<string, string?> _toast;
     private readonly Dictionary<AppTheme, ActionButtonViewModel> _themeButtons = new();
+    private int _shownActive = -1;
 
     public SettingsViewModel(
         ISettingsStore settings,
@@ -37,12 +38,17 @@ public sealed class SettingsViewModel : PageViewModel
 
     public override Task LoadAsync()
     {
-        Build();
+        // The number of active tweaks is the only thing here that other pages change.
+        if (_shownActive != _state.ActiveCount && !IsBusy)
+        {
+            Build();
+        }
         return Task.CompletedTask;
     }
 
     private void Build()
     {
+        _shownActive = _state.ActiveCount;
         Sections.Clear();
         _themeButtons.Clear();
 
@@ -80,7 +86,7 @@ public sealed class SettingsViewModel : PageViewModel
             new SettingsRowViewModel
             {
                 Name = "APP VERSION",
-                Description = "Atom ToolBox v" + Atom.Toolbox.Infrastructure.SystemInfo.AppVersion.Text,
+                Description = $"Atom ToolBox v{Atom.Toolbox.Infrastructure.SystemInfo.AppVersion.Text}, built {Atom.Toolbox.Infrastructure.SystemInfo.AppVersion.BuildDate}",
                 TagText = Atom.Toolbox.Infrastructure.SystemInfo.AppVersion.Text
             }
         };

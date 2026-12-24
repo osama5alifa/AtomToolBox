@@ -123,7 +123,10 @@ public sealed class StartupService(RegistryStore registry) : IStartupService
             return SetRegistry(storeId, name, enabled);
         }
 
-        return SetFolder(storeId, name, enabled);
+        // With the user's own rights in the user's folder: it could be a link to a protected one.
+        StartupChangeResult result = null!;
+        Processes.UserRights.Run(Environment.IsPrivilegedProcess && storeId == "folder-user", () => result = SetFolder(storeId, name, enabled));
+        return result;
     }
 
     private StartupChangeResult SetRegistry(string storeId, string name, bool enabled)

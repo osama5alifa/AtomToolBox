@@ -88,7 +88,13 @@ public sealed class TweakStateStore : ITweakStateStore, IDisposable
                 copy = new Dictionary<string, bool>(_states);
                 _dirty = false;
             }
-            JsonFile.Write(_path, copy);
+            if (!JsonFile.Write(_path, copy))
+            {
+                lock (_gate)
+                {
+                    _dirty = true; // Tried again with the next change and when the app closes.
+                }
+            }
         }
     }
 

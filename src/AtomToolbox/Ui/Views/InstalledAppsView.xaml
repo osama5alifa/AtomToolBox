@@ -72,7 +72,7 @@
                 <Run Text="{Binding ShowingText, Mode=OneWay}" Foreground="{DynamicResource Text}" />
             </TextBlock>
 
-            <ListBox ItemsSource="{Binding Rows}" Style="{StaticResource BareList}"
+            <ListBox ItemsPanel="{StaticResource Rows}" ItemsSource="{Binding Rows}" Style="{StaticResource BareList}"
                      ScrollViewer.VerticalScrollBarVisibility="Disabled" />
             <TextBlock Text="NO APPLICATIONS FOUND." Margin="4,8,0,0">
                 <TextBlock.Style>

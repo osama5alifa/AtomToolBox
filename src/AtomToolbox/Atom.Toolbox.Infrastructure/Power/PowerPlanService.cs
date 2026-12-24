@@ -1,10 +1,11 @@
 using System.Globalization;
-using System.Text.Json;
+
 using System.Text.RegularExpressions;
 using Atom.Toolbox.Application.Abstractions;
 using Atom.Toolbox.Domain.Common;
 using Atom.Toolbox.Domain.Power;
 using Atom.Toolbox.Infrastructure.Catalog;
+using Atom.Toolbox.Infrastructure.Processes;
 using Atom.Toolbox.Infrastructure.Registry;
 
 namespace Atom.Toolbox.Infrastructure.Power;
@@ -22,8 +23,20 @@ public sealed partial class PowerPlanService(
     private readonly object _mapGate = new();
     private Dictionary<string, string>? _schemeMap;
 
+    // Import and duplicate find the new scheme by comparing the list before and after, so
+    // changes that add or remove schemes run one at a time.
+    private readonly SemaphoreSlim _changeGate = new(1, 1);
+
     public async Task<IReadOnlyList<PowerPlan>> ListAsync(CancellationToken cancellationToken = default)
     {
+        // The power API returns names in the Windows display language; powercfg text output is
+        // console-encoded and garbles non-English names. powercfg stays as the fallback.
+        var native = await Task.Run(NativePowerSchemes.TryList, cancellationToken).ConfigureAwait(false);
+        if (native is { Count: > 0 })
+        {
+            return native;
+        }
+
         var result = await PowerCfgAsync(["/list"], TimeSpan.FromSeconds(20), cancellationToken).ConfigureAwait(false);
         if (string.IsNullOrWhiteSpace(result.StandardOutput))
         {
@@ -44,7 +57,7 @@ public sealed partial class PowerPlanService(
             plans.Add(new PowerPlan(
                 match.Groups["guid"].Value.ToLowerInvariant(),
                 match.Groups["name"].Value.Trim(),
-                line.Contains('*')));
+                match.Groups["active"].Success));
         }
 
         if (plans.Count > 0 && plans.All(p => !p.IsActive))
@@ -67,15 +80,22 @@ public sealed partial class PowerPlanService(
         }
 
         var result = await PowerCfgAsync(["/setactive", guid], TimeSpan.FromSeconds(20), cancellationToken).ConfigureAwait(false);
-        if (!result.Ok)
+        var active = await GetActiveGuidAsync(cancellationToken).ConfigureAwait(false);
+        if (active == guid.ToLowerInvariant())
         {
-            return OperationResult.Fail(Error(result, "powercfg could not activate the plan."));
+            return OperationResult.Success;
         }
 
-        var active = await GetActiveGuidAsync(cancellationToken).ConfigureAwait(false);
-        return active == guid.ToLowerInvariant()
-            ? OperationResult.Success
-            : OperationResult.Fail("The plan did not become active (read-back mismatch).");
+        var reason = result.Ok ? $"The plan did not become active (read-back mismatch)." : Error(result, "powercfg could not activate the plan.");
+        if (IsModernStandby())
+        {
+            reason += " This PC uses Modern Standby, where Windows only allows the Balanced plan unless Modern Standby is turned off (PlatformAoAcOverride = 0, then restart).";
+        }
+        else if (!environment.IsElevated)
+        {
+            reason += " Run AtomToolBox as administrator and try again.";
+        }
+        return OperationResult.Fail(reason);
     }
 
     public async Task<OperationResult<string?>> ImportAsync(string file, CancellationToken cancellationToken = default)
@@ -85,13 +105,35 @@ public sealed partial class PowerPlanService(
             return OperationResult<string?>.Fail("The selected .pow file was not found.");
         }
 
-        var imported = await ImportInternalAsync(file, cancellationToken).ConfigureAwait(false);
+        OperationResult<string?> imported;
+        await _changeGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            imported = await ImportInternalAsync(file, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _changeGate.Release();
+        }
         return imported.Ok
             ? OperationResult<string?>.Success(imported.Value)
             : OperationResult<string?>.Fail(imported.Error ?? "The power plan could not be imported.");
     }
 
     public async Task<OperationResult<PowerPlan>> ApplyBundledAsync(string planId, CancellationToken cancellationToken = default)
+    {
+        await _changeGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            return await ApplyBundledCoreAsync(planId, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _changeGate.Release();
+        }
+    }
+
+    private async Task<OperationResult<PowerPlan>> ApplyBundledCoreAsync(string planId, CancellationToken cancellationToken)
     {
         var plan = catalog.Find(planId);
         if (plan is null)
@@ -114,7 +156,7 @@ public sealed partial class PowerPlanService(
                 : OperationResult<PowerPlan>.Fail(activated.Error ?? "The plan could not be activated.");
         }
 
-        var temp = Path.Combine(Path.GetTempPath(), $"atom_{plan.Id}_{Guid.NewGuid():N}.pow");
+        var temp = Path.Combine(CleanStart.TempFolder(), $"atom_{plan.Id}_{Guid.NewGuid():N}.pow");
         try
         {
             await File.WriteAllBytesAsync(temp, CatalogResources.ReadPowerPlan(plan.ResourceName), cancellationToken)
@@ -225,7 +267,7 @@ public sealed partial class PowerPlanService(
         var after = await ListAsync(cancellationToken).ConfigureAwait(false);
         var known = before.Select(p => p.Guid).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var newGuid = after.Select(p => p.Guid).FirstOrDefault(g => !known.Contains(g))
-                      ?? GuidPattern().Match(result.StandardOutput).Value.ToLowerInvariant();
+                      ?? GuidAnywhere().Match(result.StandardOutput).Value.ToLowerInvariant();
 
         if (string.IsNullOrWhiteSpace(newGuid))
         {
@@ -432,7 +474,7 @@ public sealed partial class PowerPlanService(
         var after = await ListAsync(cancellationToken).ConfigureAwait(false);
         var known = before.Select(p => p.Guid).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var newGuid = after.Select(p => p.Guid).FirstOrDefault(g => !known.Contains(g))
-                      ?? GuidPattern().Match(result.StandardOutput).Value.ToLowerInvariant();
+                      ?? GuidAnywhere().Match(result.StandardOutput).Value.ToLowerInvariant();
         return string.IsNullOrWhiteSpace(newGuid)
             ? OperationResult<string?>.Fail("The imported plan's identifier could not be determined.")
             : OperationResult<string?>.Success(newGuid);
@@ -441,7 +483,7 @@ public sealed partial class PowerPlanService(
     private async Task<string?> GetActiveGuidAsync(CancellationToken cancellationToken)
     {
         var result = await PowerCfgAsync(["/getactivescheme"], TimeSpan.FromSeconds(15), cancellationToken).ConfigureAwait(false);
-        var match = GuidPattern().Match(result.StandardOutput + result.StandardError);
+        var match = GuidAnywhere().Match(result.StandardOutput + result.StandardError);
         return match.Success ? match.Value.ToLowerInvariant() : null;
     }
 
@@ -457,6 +499,8 @@ public sealed partial class PowerPlanService(
         return text.StartsWith('@') ? null : text;
     }
 
+    private string MapPath => Path.Combine(environment.LocalAppDataDirectory, "power-schemes.json");
+
     private Dictionary<string, string> LoadMap()
     {
         lock (_mapGate)
@@ -466,18 +510,7 @@ public sealed partial class PowerPlanService(
                 return _schemeMap;
             }
 
-            try
-            {
-                var path = Path.Combine(environment.LocalAppDataDirectory, "power-schemes.json");
-                _schemeMap = File.Exists(path)
-                    ? JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(path)) ?? []
-                    : [];
-            }
-            catch (Exception)
-            {
-                _schemeMap = [];
-            }
-            return _schemeMap;
+            return _schemeMap = State.JsonFile.Read<Dictionary<string, string>>(MapPath, []);
         }
     }
 
@@ -496,15 +529,8 @@ public sealed partial class PowerPlanService(
         lock (_mapGate)
         {
             map[key] = guid;
-            try
-            {
-                var path = Path.Combine(environment.LocalAppDataDirectory, "power-schemes.json");
-                File.WriteAllText(path, JsonSerializer.Serialize(map, new JsonSerializerOptions { WriteIndented = true }));
-            }
-            catch (Exception)
-            {
-                // The mapping is an optimisation; losing it only causes a re-import.
-            }
+            // The mapping is an optimisation; losing it only causes a re-import.
+            State.JsonFile.Write(MapPath, map);
         }
     }
 
@@ -772,8 +798,22 @@ public sealed partial class PowerPlanService(
 
     private static bool IsGuid(string value) => GuidPattern().IsMatch(value);
 
+    /// <summary>Asked from Windows itself: the text of "powercfg /a" is translated.</summary>
+    internal static bool IsModernStandby()
+    {
+        var capabilities = new byte[256]; // SYSTEM_POWER_CAPABILITIES (76 bytes); byte 20 is AoAc.
+        return GetPwrCapabilities(capabilities) && capabilities[20] != 0;
+    }
+
+    [System.Runtime.InteropServices.DllImport("powrprof.dll", ExactSpelling = true)]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.U1)]
+    private static extern bool GetPwrCapabilities([System.Runtime.InteropServices.Out] byte[] capabilities);
+
     [GeneratedRegex(@"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")]
     private static partial Regex GuidPattern();
+
+    [GeneratedRegex(@"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")]
+    private static partial Regex GuidAnywhere();
 
     [GeneratedRegex(@"(?<guid>[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\s*\((?<name>.+)\)\s*(?<active>\*)?\s*$")]
     private static partial Regex SchemeLine();

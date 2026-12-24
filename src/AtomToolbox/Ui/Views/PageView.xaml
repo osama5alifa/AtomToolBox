@@ -12,7 +12,7 @@
                         <Border BorderBrush="{DynamicResource Border}" BorderThickness="0,0,0,1">
                             <TextBlock Text="{Binding Title}" Style="{StaticResource CardTitle}" />
                         </Border>
-                        <ItemsControl ItemsSource="{Binding Items}" Margin="12,10,12,10" />
+                        <ItemsControl ItemsPanel="{StaticResource Rows}" ItemsSource="{Binding Items}" Margin="12,10,12,10" />
                     </StackPanel>
                 </Border>
 
@@ -25,7 +25,7 @@
                     <TextBlock Text="{Binding Description}" Style="{StaticResource TweakDesc}"
                                Visibility="{Binding ShowDescription, Converter={StaticResource BoolToVis}}"
                                Margin="0,0,0,8" />
-                    <ItemsControl x:Name="StackItems" ItemsSource="{Binding Items}" />
+                    <ItemsControl x:Name="StackItems" ItemsPanel="{StaticResource Rows}" ItemsSource="{Binding Items}" />
                     <ItemsControl x:Name="GridItems" ItemsSource="{Binding Items}" Visibility="Collapsed">
                         <ItemsControl.ItemsPanel>
                             <ItemsPanelTemplate>
@@ -93,7 +93,7 @@
                 </ItemsControl.ItemsPanel>
             </ItemsControl>
 
-            <ItemsControl ItemsSource="{Binding Sections}" ItemTemplate="{StaticResource SectionTemplate}" />
+            <ItemsControl ItemsPanel="{StaticResource Rows}" ItemsSource="{Binding Sections}" ItemTemplate="{StaticResource SectionTemplate}" />
 
             <Border Style="{StaticResource Card}" Margin="0,20,0,0"
                     Visibility="{Binding ShowPreview, Converter={StaticResource BoolToVis}}">

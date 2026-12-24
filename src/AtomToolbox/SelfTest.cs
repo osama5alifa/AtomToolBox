@@ -21,7 +21,8 @@ internal static class SelfTest
     private const string PersonalizeKey = @"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
     private const string TintValue = "ColorPrevalence";
 
-    public static async Task<int> RunAsync()
+    /// <param name="only">Runs one part ("undo", "security", "window" or "rest") instead of everything. The parts can run at the same time.</param>
+    public static async Task<int> RunAsync(string? only = null)
     {
         var report = new List<string>
         {
@@ -30,6 +31,10 @@ internal static class SelfTest
             ""
         };
         var failures = 0;
+
+        // Everything the checks write goes here, never to the app's real protected folder.
+        var root = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "atom-selftest-" + Guid.NewGuid().ToString("N"))).FullName;
+        CleanStart.TempFolder = () => Directory.CreateDirectory(Path.Combine(root, "temp")).FullName;
 
         void Check(string name, bool ok, string? detail = null)
         {
@@ -53,8 +58,30 @@ internal static class SelfTest
                 processes,
                 environment,
                 powerPlans,
-                new AccentService(registry, environment));
+                new AccentService(registry, environment),
+                new FakeWindows.MemoryLedger()); // Never the real undo record.
 
+            if (only is null or "undo")
+            {
+                await SelfTestUndo.RunAsync(Check, report, catalog);
+            }
+            if (only is null or "security")
+            {
+                await SelfTestSecurity.RunAsync(Check, root);
+            }
+            if (only is "window")
+            {
+                SelfTestWindow.Run(Check, root);
+            }
+            if (only is "undo" or "security" or "window")
+            {
+                return Finish();
+            }
+
+            Check("version and build date",
+                System.Text.RegularExpressions.Regex.IsMatch(Infrastructure.SystemInfo.AppVersion.Full, @"^\d+\.\d+\.\d+\+\d{4}-\d\d-\d\d$") &&
+                Infrastructure.SystemInfo.AppVersion.Full.StartsWith(Infrastructure.SystemInfo.AppVersion.Text + "+", StringComparison.Ordinal),
+                Infrastructure.SystemInfo.AppVersion.Full);
             Check("catalog", catalog.TotalTweakCount == 234, $"{catalog.TotalTweakCount} tweaks / {catalog.Pages.Count} pages");
             Check("free pages", catalog.FreePages.Count == 8, $"{catalog.FreeTweakCount} free tweaks");
             Check("bundled power plans", CatalogResources.Plans.Count == 20, $"{CatalogResources.Plans.Count} plans");
@@ -62,10 +89,22 @@ internal static class SelfTest
             // H8: the catalog key "check" must reach TweakDefinition.Check.
             var allTweaks = catalog.Pages.SelectMany(p => p.Tweaks.Select(t => (Page: p, Tweak: t))).ToArray();
             var withCheck = allTweaks.Count(x => !string.IsNullOrWhiteSpace(x.Tweak.Check));
-            var commandOnly = allTweaks.Count(x => !x.Tweak.SupportsNativeVerification);
-            var commandOnlyWithCheck = allTweaks.Count(x => !x.Tweak.SupportsNativeVerification && !string.IsNullOrWhiteSpace(x.Tweak.Check));
-            Check("check commands loaded", withCheck == catalog.TotalTweakCount && commandOnlyWithCheck == commandOnly,
-                $"{withCheck} of {catalog.TotalTweakCount} tweaks; {commandOnlyWithCheck} of {commandOnly} without registry read-back");
+            static bool NeedsCommand(TweakDefinition t) => !t.SupportsNativeVerification && !TweakTargets.CanVerify(t);
+            var commandOnly = allTweaks.Count(x => NeedsCommand(x.Tweak));
+            var commandOnlyWithCheck = allTweaks.Count(x => NeedsCommand(x.Tweak) && !string.IsNullOrWhiteSpace(x.Tweak.Check));
+            Check("check commands loaded", withCheck > 0 && commandOnlyWithCheck == commandOnly,
+                $"{withCheck} of {catalog.TotalTweakCount} tweaks have one; {commandOnlyWithCheck} of the {commandOnly} the app cannot read directly");
+
+            // Read-only: the app's own reading of services, power, firewall, boot and network settings works on this PC.
+            var direct = allTweaks.Select(x => x.Tweak).Where(t => !t.SupportsNativeVerification && TweakTargets.CanVerify(t)).DistinctBy(t => t.Id).ToArray();
+            var directResults = await executor.VerifyManyAsync(direct);
+            // Some Windows builds refuse to report reserved storage at all (dism error 5), even to administrators.
+            foreach (var (silent, _) in direct.Zip(directResults).Where(r => r.Second.Error == SystemState.ReservedStorageUnknown))
+            {
+                report.Add($"[INFO] {silent.Id}: {SystemState.ReservedStorageUnknown}");
+            }
+            var unreadable = direct.Zip(directResults).Where(r => r.Second.Error is not null && r.Second.Error != SystemState.ReservedStorageUnknown).Select(r => $"{r.First.Id} ({r.Second.Error})").ToArray();
+            Check("settings are read without a check command", unreadable.Length == 0, $"{direct.Length} tweaks" + (unreadable.Length == 0 ? "" : "; " + string.Join(", ", unreadable)));
 
             // M17: DWORD values are returned signed; the catalog stores unsigned decimals.
             var dwordMax = new TweakAction { Kind = TweakActionKinds.Registry, Type = "dword", Value = "4294967295" };
@@ -79,9 +118,25 @@ internal static class SelfTest
                 "DWORD 0xFFFFFFFF, DWORD 0, QWORD 0xFFFFFFFFFFFFFFFF");
 
             // One real check command, so the PowerShell path is exercised on every run.
-            var sample = allTweaks.First(x => !x.Tweak.SupportsNativeVerification).Tweak;
+            var sample = allTweaks.First(x => NeedsCommand(x.Tweak)).Tweak;
             var sampleResult = await executor.VerifyAsync(sample);
             Check("check command runs", sampleResult.Error is null, $"{sample.Id}: {(sampleResult.Enabled ? "ON" : "OFF")}{(sampleResult.Error is null ? "" : " — " + sampleResult.Error)}");
+
+            // The batched checks must give the same answers as one process per check.
+            var commandTweaks = allTweaks.Select(x => x.Tweak).Where(NeedsCommand).ToArray();
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            var single = new TweakCheckResult[commandTweaks.Length];
+            await Parallel.ForEachAsync(Enumerable.Range(0, commandTweaks.Length), new ParallelOptions { MaxDegreeOfParallelism = 4 },
+                async (i, token) => single[i] = await executor.VerifyAsync(commandTweaks[i], token));
+            var singleSeconds = watch.Elapsed.TotalSeconds;
+            watch.Restart();
+            var batched = await executor.VerifyManyAsync(commandTweaks);
+            var batchSeconds = watch.Elapsed.TotalSeconds;
+            var different = commandTweaks.Where((_, i) => single[i].Enabled != batched[i].Enabled || batched[i].Error is not null).Select(t => t.Id).ToArray();
+            Check("batched checks equal single checks",
+                different.Length == 0 && commandTweaks.All(t => TweakExecutor.BatchBody(t.Check) is not null),
+                $"{commandTweaks.Length} checks, {batched.Count(b => b.Enabled)} ON; {singleSeconds:0.0} s one by one (4 at a time), {batchSeconds:0.0} s in one process" +
+                (different.Length == 0 ? "" : "; different: " + string.Join(", ", different)));
 
             if (Environment.GetEnvironmentVariable("ATOM_SELFTEST_CHECKS") == "1")
             {
@@ -99,6 +154,8 @@ internal static class SelfTest
             var registryWritable = true;
             try
             {
+                // Start from OFF, so the undo has something to give back. The "finally" restores the user's value.
+                registry.SetDWord("HKCU", PersonalizeKey, TintValue, 0);
                 var applied = await executor.ApplyAsync(tweak, true);
                 if (!applied.Ok && applied.Error?.Contains("denied", StringComparison.OrdinalIgnoreCase) == true)
                 {
@@ -157,6 +214,20 @@ internal static class SelfTest
             Check("powercfg read scheme", scheme.Ok && scheme.Value is { SettingsCount: > 0 },
                 scheme.Ok ? $"{scheme.Value?.SettingsCount} settings for {active.Name}" : scheme.Error);
 
+            // The native list (used for names) must agree with powercfg on GUIDs and the active plan.
+            var native = Atom.Toolbox.Infrastructure.Power.NativePowerSchemes.TryList();
+            var cfg = await processes.RunAsync(new ProcessRequest("powercfg.exe", ["/list"], Timeout: TimeSpan.FromSeconds(20)));
+            var cfgGuids = System.Text.RegularExpressions.Regex.Matches(cfg.StandardOutput, "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+                .Select(m => m.Value.ToLowerInvariant()).ToHashSet();
+            Check("power plans: native list matches powercfg",
+                native is { Count: > 0 } && native.Select(p => p.Guid).ToHashSet().SetEquals(cfgGuids) && native.Count(p => p.IsActive) == 1,
+                native is null ? "native API unavailable" : $"{native.Count} native / {cfgGuids.Count} powercfg; active {native.FirstOrDefault(p => p.IsActive)?.Name}");
+
+            if (Environment.GetEnvironmentVariable("ATOM_SELFTEST_POWER") == "1")
+            {
+                await BundledPlanChecksAsync(Check, powerPlans, active.Guid);
+            }
+
             var startup = new StartupService(registry);
             var scan = await startup.ScanAsync();
             Check("startup scan", scan.Entries.Count > 0, $"{scan.Entries.Count} entries");
@@ -174,7 +245,21 @@ internal static class SelfTest
 
             await RepairScriptChecksAsync(Check, processes);
 
+            if (registryWritable)
+            {
+                await SelfTestTweaks.RunAsync(Check, report, catalog, executor, registry, processes);
+                await SelfTestSafety.RunAsync(Check, registry, processes);
+            }
+
+            await DebloatChecksAsync(Check, report, processes, environment);
+
             SignatureChecks(Check, report);
+
+            SelfTestScroll.Run(Check);
+
+            SelfTestUi.Run(Check, environment);
+
+            SearchChecks(Check, catalog);
 
             // Startup must survive a data folder that cannot be created (0.2.6 showed "could not start").
             var blocker = Path.Combine(Path.GetTempPath(), "atom-selftest-blocker-" + Guid.NewGuid().ToString("N"));
@@ -198,6 +283,11 @@ internal static class SelfTest
                 Environment.SetEnvironmentVariable("ATOM_DATA_ROOT", previousRoot);
                 File.Delete(blocker);
             }
+
+            if (only is null)
+            {
+                SelfTestWindow.Run(Check, root); // Last: closing its window ends this process's programs.
+            }
         }
         catch (Exception ex)
         {
@@ -205,23 +295,30 @@ internal static class SelfTest
             report.Add("[FAIL] unhandled: " + ex);
         }
 
-        report.Add("");
-        report.Add(failures == 0 ? "RESULT: PASS" : $"RESULT: FAIL ({failures} check(s))");
-        var output = Path.Combine(Path.GetTempPath(), "atom-selftest.txt");
-        try
-        {
-            await File.WriteAllLinesAsync(output, report);
-        }
-        catch (Exception)
-        {
-            // Console output below is the primary channel.
-        }
+        return Finish();
 
-        foreach (var line in report)
+        int Finish()
         {
-            Console.WriteLine(line);
+            report.Add("");
+            report.Add(failures == 0 ? "RESULT: PASS" : $"RESULT: FAIL ({failures} check(s))");
+            try
+            {
+                Directory.Delete(root, recursive: true);
+                new RegistryStore().DeleteEmptyKey("HKCU", @"Software\AtomToolBoxSelfTest");
+                // Not through a link: the name is known, and the app may run as administrator.
+                var output = Path.Combine(Path.GetTempPath(), "atom-selftest.txt");
+                File.Delete(output);
+                using var writer = new StreamWriter(new FileStream(output, FileMode.CreateNew, FileAccess.Write));
+                report.ForEach(writer.WriteLine);
+            }
+            catch (Exception)
+            {
+                // Console output below is the primary channel.
+            }
+
+            report.ForEach(Console.WriteLine);
+            return failures == 0 ? 0 : 1;
         }
-        return failures == 0 ? 0 : 1;
     }
 
     /// <summary>
@@ -499,6 +596,138 @@ internal static class SelfTest
             check("repair check: stopped service fails", !fails.Ok && fails.Combined.Contains("PerfHost is Stopped", StringComparison.Ordinal),
                 fails.Combined);
         }
+    }
+
+    /// <summary>Search ranking over the real tweak catalog plus page and repair entries.</summary>
+    private static void SearchChecks(Action<string, bool, string?> check, ITweakCatalog catalog)
+    {
+        var entries = catalog.Pages.SelectMany(p => p.Tweaks.Select(t =>
+                new Atom.Toolbox.Desktop.ViewModels.SearchEntry(t.Name, t.Description, p.Tag, p.Id, t.Name, t.Id.Replace('_', ' '))))
+            .Append(new("POWER PLANS", "Open the power plans page", "PAGE", "powerplans", Keywords: "power plan scheme", Boost: 6))
+            .Append(new("BLUETOOTH", "Restores Bluetooth services and drivers", "FIX", "fixes", "BLUETOOTH"))
+            .Append(new("WINDOWS UPDATE", "Full Windows Update component reset", "FIX", "fixes", "WINDOWS UPDATE"))
+            .ToArray();
+        var index = new Atom.Toolbox.Desktop.ViewModels.SearchIndex(entries);
+        string Top(string q) => index.Search(q).FirstOrDefault()?.Title ?? "(none)";
+
+        check("search: words in any order", Top("game bar") == "DISABLE GAME BAR" && Top("bar game") == "DISABLE GAME BAR",
+            $"'game bar' -> {Top("game bar")}, 'bar game' -> {Top("bar game")}");
+        check("search: one typo still matches", Top("telemetri") == "DISABLE TELEMETRY" && Top("bluetoth") == "BLUETOOTH",
+            $"'telemetri' -> {Top("telemetri")}, 'bluetoth' -> {Top("bluetoth")}");
+        check("search: title beats description, page name first", Top("power plans") == "POWER PLANS" && Top("update") == "WINDOWS UPDATE",
+            $"'power plans' -> {Top("power plans")}, 'update' -> {Top("update")}");
+        check("search: no match returns nothing", index.Search("zzqxv").Count == 0, null);
+
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        foreach (var q in new[] { "d", "di", "dis", "disa", "disable", "disable t", "disable te", "network", "gpu", "priv" })
+        {
+            for (var i = 0; i < 100; i++)
+            {
+                index.Search(q);
+            }
+        }
+        watch.Stop();
+        check("search: fast enough to run on every keystroke", watch.Elapsed.TotalMilliseconds / 1000 < 2,
+            $"{watch.Elapsed.TotalMilliseconds / 1000:0.000} ms per query over {index.Count} entries");
+    }
+
+    /// <summary>
+    /// Opt-in (ATOM_SELFTEST_POWER=1). Imports each ready-made plan from a temp file, reads it,
+    /// activates it, then switches back to the original plan and deletes the test copy. The
+    /// app's own plan mapping is not touched.
+    /// </summary>
+    private static async Task BundledPlanChecksAsync(Action<string, bool, string?> check, PowerPlanService power, string originalGuid)
+    {
+        var failed = new List<string>();
+        foreach (var plan in CatalogResources.Plans)
+        {
+            var temp = Path.Combine(Path.GetTempPath(), $"atom_selftest_{plan.Id}_{Guid.NewGuid():N}.pow");
+            string? imported = null;
+            try
+            {
+                await File.WriteAllBytesAsync(temp, CatalogResources.ReadPowerPlan(plan.ResourceName));
+                var import = await power.ImportAsync(temp);
+                imported = import.Value;
+                if (!import.Ok || imported is null)
+                {
+                    failed.Add($"{plan.Name}: import {import.Error}");
+                    continue;
+                }
+                var read = await power.ReadSchemeAsync(imported);
+                var activate = await power.ActivateAsync(imported);
+                if (!read.Ok || read.Value is not { SettingsCount: > 0 } || !activate.Ok)
+                {
+                    failed.Add($"{plan.Name}: read={read.Ok} activate={activate.Error ?? "ok"}");
+                }
+            }
+            finally
+            {
+                await power.ActivateAsync(originalGuid);
+                if (imported is not null)
+                {
+                    await power.DeleteAsync(imported);
+                }
+                File.Delete(temp);
+            }
+        }
+        var restored = (await power.ListAsync()).FirstOrDefault(p => p.IsActive)?.Guid == originalGuid;
+        check("power plans: all ready-made plans import and activate", failed.Count == 0 && restored,
+            failed.Count == 0 ? $"{CatalogResources.Plans.Count} plans; original plan restored={restored}" : string.Join("; ", failed));
+    }
+
+    /// <summary>
+    /// Debloat: protection rules, the read-only scan, and the removal script run as a dry run
+    /// (it only lists what it would remove). No app is removed.
+    /// </summary>
+    private static async Task DebloatChecksAsync(
+        Action<string, bool, string?> check, List<string> report, ProcessRunner processes, EnvironmentService environment)
+    {
+        string[] critical =
+        [
+            "Microsoft.Windows.ShellExperienceHost", "Microsoft.Windows.StartMenuExperienceHost",
+            "windows.immersivecontrolpanel", "Microsoft.AAD.BrokerPlugin", "Microsoft.VCLibs.140.00",
+            "Microsoft.UI.Xaml.2.8", "Microsoft.NET.Native.Runtime.2.2", "MicrosoftWindows.Client.CBS",
+            "1527c705-839a-4832-9118-54d4Bd6a0c89"
+        ];
+        var unprotected = critical.Where(n => !Atom.Toolbox.Infrastructure.Apps.DebloatService.IsNeverRemove(n)).ToArray();
+        check("debloat never lists shell/framework packages", unprotected.Length == 0,
+            unprotected.Length == 0 ? $"{critical.Length} critical names protected" : string.Join(", ", unprotected));
+        check("debloat removable apps not protected",
+            !Atom.Toolbox.Infrastructure.Apps.DebloatService.IsNeverRemove("Microsoft.BingWeather") &&
+            !Atom.Toolbox.Infrastructure.Apps.DebloatService.IsNeverRemove("Microsoft.549981C3F5F10"),
+            "BingWeather, Cortana");
+        check("debloat display names",
+            Atom.Toolbox.Infrastructure.Apps.DebloatService.DisplayName("Microsoft.549981C3F5F10") == "Cortana" &&
+            Atom.Toolbox.Infrastructure.Apps.DebloatService.DisplayName("Microsoft.WindowsSoundRecorder") == "Windows Sound Recorder",
+            Atom.Toolbox.Infrastructure.Apps.DebloatService.DisplayName("Microsoft.WindowsSoundRecorder"));
+
+        var service = new Atom.Toolbox.Infrastructure.Apps.DebloatService(
+            processes, new Atom.Toolbox.Infrastructure.Catalog.DebloatCatalog(), environment);
+        var scan = await service.ScanAsync(force: true);
+        var listedProtected = scan.Apps.SelectMany(a => a.PackageNames)
+            .Where(Atom.Toolbox.Infrastructure.Apps.DebloatService.IsNeverRemove).ToArray();
+        var dynamic = scan.Apps.Count(a => a.Id.StartsWith("pkg:", StringComparison.Ordinal));
+        var advanced = scan.Apps.Count(a => a.Advanced && a.Installed);
+        check("debloat scan", scan.Apps.Count > 0 && listedProtected.Length == 0,
+            $"{scan.Apps.Count(a => a.Installed)} installed / {dynamic} outside the catalog / {advanced} advanced" +
+            (listedProtected.Length > 0 ? " — PROTECTED LISTED: " + string.Join(", ", listedProtected) : "") +
+            (scan.Partial ? " [partial scan]" : ""));
+
+        // Dry run over every installed name the scan offers: parses, runs, changes nothing.
+        var names = scan.Apps.Where(a => a.Installed).SelectMany(a => a.PackageNames).Distinct().Take(60).ToArray();
+        if (names.Length == 0)
+        {
+            report.Add("[SKIP] debloat dry run — nothing installed to list.");
+            return;
+        }
+        var dry = await processes.RunAsync(PowerShell.Command(
+            Atom.Toolbox.Infrastructure.Apps.DebloatService.BuildRemovalScript(names, dryRun: true),
+            TimeSpan.FromSeconds(120)));
+        var lines = dry.StandardOutput.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        var wouldRemove = lines.Count(l => l.Contains("would remove", StringComparison.Ordinal));
+        check("debloat removal script (dry run)",
+            dry.Ok && lines.Any(l => l.Trim() == "DONE") && wouldRemove > 0 && !lines.Any(l => l.Contains("-> removed", StringComparison.Ordinal)),
+            $"{wouldRemove} package(s) would be removed for {names.Length} name(s)" + (dry.Ok ? "" : " — " + dry.Combined));
     }
 
     /// <summary>

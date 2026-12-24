@@ -4,11 +4,29 @@ using System.Windows.Media.Animation;
 
 namespace Atom.Toolbox.Desktop.Ui;
 
+/// <summary>
+/// Whether this PC should move things on the screen at all. Without a graphics card, over remote
+/// desktop, or with "Show animations in Windows" off, every animated frame costs more than it gives.
+/// </summary>
+internal static class Motion
+{
+    public static bool Allowed =>
+        RenderCapability.Tier >> 16 > 0 &&
+        RenderOptions.ProcessRenderMode != System.Windows.Interop.RenderMode.SoftwareOnly &&
+        !SystemParameters.IsRemoteSession &&
+        SystemParameters.ClientAreaAnimation;
+}
+
 /// <summary>Small, allocation-conscious transitions used by the shell.</summary>
 public static class UiTransitions
 {
     public static void FadeSlideIn(FrameworkElement element, TranslateTransform? transform)
     {
+        if (!Motion.Allowed)
+        {
+            return;
+        }
+
         var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
         element.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation
         {
@@ -36,7 +54,7 @@ public static class UiTransitions
 
     public static void ThemePulse(Window? window)
     {
-        if (window is null || window.Content is not FrameworkElement root)
+        if (!Motion.Allowed || window is null || window.Content is not FrameworkElement root)
         {
             return;
         }

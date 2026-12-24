@@ -13,7 +13,24 @@ namespace Atom.Toolbox.Infrastructure.Maintenance;
 /// </summary>
 public sealed class MonitorService(RegistryStore registry, IEnvironmentService environment) : IMonitorService
 {
-    private const string IfeoRoot = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Image File Execution Options";
+    internal const string IfeoRoot = @"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options";
+
+    /// <summary>Written by 0.2.7 and older. Windows never reads it, so those blocks did nothing.</summary>
+    private const string LegacyIfeoRoot = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Image File Execution Options";
+
+    /// <summary>
+    /// Can be killed but never blocked: without these the user cannot sign in, use the desktop,
+    /// approve a UAC prompt or open this app again to undo the block.
+    /// </summary>
+    private static readonly HashSet<string> NeverBlock = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "explorer", "userinit", "logonui", "sihost", "taskhostw", "runtimebroker", "ctfmon", "consent", "conhost",
+        "dllhost", "rundll32", "lsaiso", "spoolsv", "wmiprvse", "trustedinstaller", "tiworker", "msiexec",
+        "msmpeng", "nissrv", "mpdefendercoreservice", "securityhealthservice", "securityhealthsystray",
+        "startmenuexperiencehost", "shellexperiencehost", "searchhost", "searchapp", "applicationframehost",
+        "systemsettings", "textinputhost", "backgroundtaskhost", "dashost", "wlanext", "werfault",
+        "cmd", "powershell", "taskmgr", "regedit", "reg", "mmc", "where", "dotnet", "atomtoolbox"
+    };
 
     private static readonly HashSet<string> Protected = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -21,7 +38,14 @@ public sealed class MonitorService(RegistryStore registry, IEnvironmentService e
         "wininit", "winlogon", "services", "lsass", "fontdrvhost", "dwm", "svchost", "audiodg", "wudfhost"
     };
 
-    private readonly string _storePath = Path.Combine(environment.AppDataDirectory, "blocked.json");
+    /// <summary>
+    /// The saved Debugger value is a command Windows later runs with any rights, so the record must
+    /// sit where normal programs cannot change it.
+    /// </summary>
+    private string StorePath => Path.Combine(environment.ProtectedDirectory, "blocked.json");
+
+    /// <summary>Records of 0.2.7 and older, in the user's profile. Still shown and unblocked, but never written back.</summary>
+    private readonly string _oldStorePath = Path.Combine(environment.AppDataDirectory, "blocked.json");
     private readonly object _gate = new();
 
     public Task<IReadOnlyList<MonitorProcess>> ListProcessesAsync(CancellationToken cancellationToken = default) =>
@@ -98,18 +122,34 @@ public sealed class MonitorService(RegistryStore registry, IEnvironmentService e
             return OperationResult.Fail("Invalid executable name.");
         }
 
+        if (!CanBlock(exe))
+        {
+            return OperationResult.Fail($"\"{exe}\" is needed by Windows or AtomToolBox and cannot be blocked.");
+        }
+
         var store = Load();
         lock (_gate)
         {
-            if (store.ContainsKey(exe))
+            if (IsActive(exe))
             {
                 return OperationResult.Fail("This application is already blocked.");
             }
         }
 
+        RemoveLegacyBlock(exe);
         var keyPath = IfeoRoot + "\\" + exe;
         var previous = registry.TryRead("HKLM", keyPath, "Debugger", out var value) ? value.AsText() : string.Empty;
-        var where = Path.Combine(Environment.SystemDirectory, "where.exe");
+        var where = BlockCommand;
+        // Saved first: a crash after the registry write must still be undoable.
+        store[exe] = new BlockRecord(previous, DateTimeOffset.Now);
+        try
+        {
+            JsonFile.WriteOrThrow(StorePath, store);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return OperationResult.Fail("Not blocked: the earlier setting could not be saved. " + ex.Message);
+        }
         registry.SetString("HKLM", keyPath, "Debugger", where, expand: false);
 
         if (!registry.TryRead("HKLM", keyPath, "Debugger", out var check) ||
@@ -118,8 +158,7 @@ public sealed class MonitorService(RegistryStore registry, IEnvironmentService e
             return OperationResult.Fail("The block could not be verified.");
         }
 
-        store[exe] = new BlockRecord(previous, DateTimeOffset.Now);
-        Save(store);
+        RemoveOld(exe);
 
         try
         {
@@ -150,41 +189,76 @@ public sealed class MonitorService(RegistryStore registry, IEnvironmentService e
 
             var store = Load();
             BlockRecord? record;
+            var fromOldFile = false;
             lock (_gate)
             {
-                if (!store.TryGetValue(exe, out record))
+                if (!store.TryGetValue(exe, out record) && !(fromOldFile = LoadOld().TryGetValue(exe, out record)))
                 {
                     return OperationResult.Fail("This application is not in the block list.");
                 }
             }
 
-            var keyPath = IfeoRoot + "\\" + exe;
-            if (!string.IsNullOrWhiteSpace(record.PreviousDebugger))
+            // Only undo our own value. A block saved by 0.2.7 or older was never written to the key
+            // Windows uses, so a Debugger value found there belongs to someone else.
+            if (IsActive(exe))
             {
-                registry.SetString("HKLM", keyPath, "Debugger", record.PreviousDebugger, expand: false);
+                var keyPath = IfeoRoot + "\\" + exe;
+                if (!fromOldFile && !string.IsNullOrWhiteSpace(record!.PreviousDebugger))
+                {
+                    registry.SetString("HKLM", keyPath, "Debugger", record.PreviousDebugger, expand: false);
+                }
+                else
+                {
+                    registry.DeleteValue("HKLM", keyPath, "Debugger");
+                }
             }
-            else
-            {
-                registry.DeleteValue("HKLM", keyPath, "Debugger");
-            }
+            RemoveLegacyBlock(exe);
 
             lock (_gate)
             {
                 store.Remove(exe);
             }
-            Save(store);
+            JsonFile.Write(StorePath, store);
+            RemoveOld(exe);
             return OperationResult.Success;
         }, cancellationToken);
 
     public Task<IReadOnlyList<BlockedApplication>> ListBlockedAsync(CancellationToken cancellationToken = default) =>
         Task.Run<IReadOnlyList<BlockedApplication>>(() =>
-            Load().Select(kv => new BlockedApplication(kv.Key, kv.Value.BlockedAt, kv.Value.PreviousDebugger.Length > 0))
+            LoadOld().Where(old => !Load().ContainsKey(old.Key)).Concat(Load()).Select(kv => new BlockedApplication(kv.Key, kv.Value.BlockedAt, kv.Value.PreviousDebugger.Length > 0, IsActive(kv.Key)))
                 .OrderByDescending(b => b.BlockedAt)
                 .ToArray(), cancellationToken);
 
-    private Dictionary<string, BlockRecord> Load() => JsonFile.Read<Dictionary<string, BlockRecord>>(_storePath, []);
+    internal static bool CanBlock(string exe) => !NeverBlock.Contains(Path.GetFileNameWithoutExtension(exe));
 
-    private void Save(Dictionary<string, BlockRecord> store) => JsonFile.Write(_storePath, store);
+    private static string BlockCommand => Path.Combine(Environment.SystemDirectory, "where.exe");
+
+    private bool IsActive(string exe) =>
+        registry.TryRead("HKLM", IfeoRoot + "\\" + exe, "Debugger", out var value) &&
+        string.Equals(value.AsText(), BlockCommand, StringComparison.OrdinalIgnoreCase);
+
+    private void RemoveLegacyBlock(string exe)
+    {
+        var keyPath = LegacyIfeoRoot + "\\" + exe;
+        if (registry.TryRead("HKLM", keyPath, "Debugger", out var value) &&
+            string.Equals(value.AsText(), BlockCommand, StringComparison.OrdinalIgnoreCase))
+        {
+            registry.DeleteValue("HKLM", keyPath, "Debugger");
+        }
+    }
+
+    private Dictionary<string, BlockRecord> Load() => JsonFile.Read<Dictionary<string, BlockRecord>>(StorePath, []);
+
+    private Dictionary<string, BlockRecord> LoadOld() => JsonFile.Read<Dictionary<string, BlockRecord>>(_oldStorePath, []);
+
+    private void RemoveOld(string exe)
+    {
+        var old = LoadOld();
+        if (old.Remove(exe))
+        {
+            JsonFile.Write(_oldStorePath, old);
+        }
+    }
 
     private static string? Normalize(string executable)
     {

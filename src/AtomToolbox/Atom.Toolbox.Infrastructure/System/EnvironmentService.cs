@@ -1,83 +1,35 @@
 using System.Diagnostics;
-using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
 using Atom.Toolbox.Application.Abstractions;
+using Atom.Toolbox.Infrastructure.Processes;
 
 namespace Atom.Toolbox.Infrastructure.SystemInfo;
 
-public sealed class EnvironmentService : IEnvironmentService
+/// <param name="root">Tests only: keeps every data folder under this one.</param>
+public sealed class EnvironmentService(string? root = null) : IEnvironmentService
 {
-    private const string ScriptResourcePrefix = "scripts/";
     private static readonly Lazy<bool> Elevated = new(CheckElevated);
     private static readonly Lazy<string> Downloads = new(ResolveDownloads);
 
-    /// <summary>Portable/test mode: redirects every per-user file under one root.</summary>
-    private static string? RootOverride
-    {
-        get
-        {
-            var value = Environment.GetEnvironmentVariable("ATOM_DATA_ROOT");
-            return string.IsNullOrWhiteSpace(value) ? null : value;
-        }
-    }
+    private static string? RootOverride => TestMode.Variable("ATOM_DATA_ROOT");
 
     public bool IsElevated => Elevated.Value;
 
     public string AppDataDirectory => EnsureDirectory(Path.Combine(
-        RootOverride ?? Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "AtomToolBox"));
+        root ?? RootOverride ?? Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "AtomToolBox"));
 
     public string LocalAppDataDirectory => EnsureDirectory(Path.Combine(
-        RootOverride ?? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AtomToolBox"));
+        root ?? RootOverride ?? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AtomToolBox"));
 
     public string DownloadsDirectory => Downloads.Value;
 
-    public string EngineDirectory => EnsureDirectory(Path.Combine(LocalAppDataDirectory, "engine"));
+    public string ProtectedDirectory => _protected ??= IsElevated
+        ? Security.AdminFolder.Ensure(Path.Combine(
+            root ?? RootOverride ?? Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "AtomToolBox.Protected"))
+        : EnsureDirectory(Path.Combine(LocalAppDataDirectory, "protected"));
 
-    // Batches reference helper scripts through %CD%\src\scripts; mirror that layout so a
-    // single substitution of %CD% keeps every legacy fallback working untouched.
-    public string EngineScriptsDirectory => Path.Combine(EngineDirectory, "src", "scripts");
-
-    /// <summary>
-    /// Materialises the bundled helper scripts on first use. Only legacy batch fallbacks
-    /// need them, so a normal session never touches the disk for this.
-    /// </summary>
-    public string EnsureScriptsWorkspace()
-    {
-        var root = EngineScriptsDirectory;
-        var marker = Path.Combine(root, ".version");
-        var stamp = Assembly.GetExecutingAssembly().GetName().Version?.ToString() ?? "0";
-        try
-        {
-            if (File.Exists(marker) && File.ReadAllText(marker).Trim() == stamp)
-            {
-                return root;
-            }
-        }
-        catch (IOException)
-        {
-            return root;
-        }
-
-        var assembly = Assembly.GetExecutingAssembly();
-        foreach (var resource in assembly.GetManifestResourceNames())
-        {
-            if (!resource.StartsWith(ScriptResourcePrefix, StringComparison.OrdinalIgnoreCase))
-            {
-                continue;
-            }
-
-            var relative = resource[ScriptResourcePrefix.Length..].Replace('/', Path.DirectorySeparatorChar);
-            var destination = Path.Combine(root, relative);
-            Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
-            using var stream = assembly.GetManifestResourceStream(resource)!;
-            using var file = File.Create(destination);
-            stream.CopyTo(file);
-        }
-
-        File.WriteAllText(marker, stamp);
-        return root;
-    }
+    private string? _protected;
 
     public void OpenUrl(string url)
     {
@@ -89,13 +41,51 @@ public sealed class EnvironmentService : IEnvironmentService
         StartShell(uri.AbsoluteUri);
     }
 
+    /// <summary>
+    /// Windows tools start directly, with their full path. Looking a name or a "ms-settings:" link up
+    /// through the shell would read the user's part of the registry, which any program can change.
+    /// </summary>
     public void OpenShortcut(string command)
     {
         if (string.IsNullOrWhiteSpace(command))
         {
             return;
         }
-        StartShell(command);
+        var space = command.IndexOf(' ');
+        var name = space < 0 ? command : command[..space];
+        var arguments = space < 0 ? "" : command[(space + 1)..];
+        if (name.Contains(':'))
+        {
+            StartShell(command);
+            return;
+        }
+
+        var file = CleanStart.Find(name);
+        if (file is null)
+        {
+            // Windows Terminal is a Store app; its link sits in the user's profile.
+            var alias = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                @"Microsoft\WindowsApps", name + ".exe");
+            if (!File.Exists(alias))
+            {
+                throw new FileNotFoundException($"{name} is not part of this Windows edition.");
+            }
+            StartShell(alias);
+            return;
+        }
+        (file, arguments) = Path.GetExtension(file).ToLowerInvariant() switch
+        {
+            ".msc" => (CleanStart.Find("mmc.exe")!, $"\"{file}\""),
+            ".cpl" => (CleanStart.Find("control.exe")!, $"\"{file}\""),
+            _ => (file, arguments)
+        };
+        var start = new ProcessStartInfo(file, arguments) { UseShellExecute = !IsElevated, WorkingDirectory = Environment.SystemDirectory };
+        // A console the user opens keeps the user's PATH, like every console opened as administrator.
+        if (IsElevated && name is not ("cmd" or "powershell"))
+        {
+            CleanStart.Apply(start, userTemp: true);
+        }
+        Process.Start(start)?.Dispose();
     }
 
     public void OpenPath(string path)
@@ -125,21 +115,30 @@ public sealed class EnvironmentService : IEnvironmentService
             }
         }
 
-        Thread.Sleep(500);
+        // Windows restarts the shell by itself, without administrator rights. Help only when it does not.
+        for (var wait = 0; wait < 15; wait++)
+        {
+            Thread.Sleep(200);
+            var running = Process.GetProcessesByName("explorer");
+            Array.ForEach(running, p => p.Dispose());
+            if (running.Length > 0)
+            {
+                return;
+            }
+        }
         try
         {
-            Process.Start(new ProcessStartInfo("explorer.exe") { UseShellExecute = true });
+            Process.Start(new ProcessStartInfo(CleanStart.Find("explorer.exe")!) { UseShellExecute = false })?.Dispose();
         }
         catch (Exception)
         {
-            // Windows restarts the shell on its own in most cases.
+            // Signing out and in brings the desktop back.
         }
     }
 
-    private static void StartShell(string target)
-    {
-        Process.Start(new ProcessStartInfo(target) { UseShellExecute = true });
-    }
+    /// <summary>Hands the target to the running Explorer, which opens it without this app's administrator rights.</summary>
+    private static void StartShell(string target) =>
+        Process.Start(new ProcessStartInfo(CleanStart.Find("explorer.exe")!, $"\"{target}\"") { UseShellExecute = false })?.Dispose();
 
     /// <summary>
     /// Creates a per-user data folder. If Windows refuses (restricted account, broken profile,

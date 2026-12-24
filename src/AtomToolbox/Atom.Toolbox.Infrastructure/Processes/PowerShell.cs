@@ -6,6 +6,8 @@ namespace Atom.Toolbox.Infrastructure.Processes;
 /// <summary>Helpers for the few Windows subsystems whose only practical API is PowerShell (AppX).</summary>
 public static class PowerShell
 {
+    private const string Utf8 = "[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false; ";
+
     public static ProcessRequest Command(string script, TimeSpan? timeout = null, bool bypass = true)
     {
         var arguments = new List<string> { "-NoProfile", "-NonInteractive" };
@@ -15,7 +17,7 @@ public static class PowerShell
             arguments.Add("Bypass");
         }
         arguments.Add("-Command");
-        arguments.Add(script);
+        arguments.Add(Utf8 + script);
         return new ProcessRequest("powershell.exe", arguments, Timeout: timeout ?? TimeSpan.FromMinutes(2));
     }
 

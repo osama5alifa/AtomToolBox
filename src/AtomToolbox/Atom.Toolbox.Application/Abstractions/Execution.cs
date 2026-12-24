@@ -5,7 +5,8 @@ public sealed record ProcessRequest(
     IReadOnlyList<string> Arguments,
     string? WorkingDirectory = null,
     TimeSpan? Timeout = null,
-    bool HideWindow = true);
+    bool HideWindow = true,
+    bool UserTemp = false);
 
 public sealed record ProcessResult(
     int ExitCode,
@@ -31,14 +32,12 @@ public interface IEnvironmentService
     string AppDataDirectory { get; }
     string LocalAppDataDirectory { get; }
     string DownloadsDirectory { get; }
-    string EngineDirectory { get; }
-    string EngineScriptsDirectory { get; }
+
+    /// <summary>A folder only administrators can open. Creating it can fail, so callers must expect an exception.</summary>
+    string ProtectedDirectory { get; }
 
     void OpenUrl(string url);
     void OpenShortcut(string command);
     void OpenPath(string path);
     void RestartExplorer();
-
-    /// <summary>Extracts the bundled legacy helper scripts on first use and returns their root.</summary>
-    string EnsureScriptsWorkspace();
 }

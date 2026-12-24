@@ -1,7 +1,7 @@
 # AtomToolBox 0.2.7: full changes
 
-Replaces `0.2.6`. Built from commit `7855cf7` plus uncommitted changes in 30 tracked files and
-2 new files (`Security/Authenticode.cs`, `System/AppVersion.cs`).
+Replaces `0.2.6`. Sections 1–9 are in commit `7e14b2b` (installer hardening in `09841a0`); sections
+10–16 were added on 2026-12-02 before the release was published.
 
 ## 1. Context-menu command injection (Known Issues H9)
 
@@ -68,4 +68,55 @@ Replaces `0.2.6`. Built from commit `7855cf7` plus uncommitted changes in 30 tra
 ## 9. Version and tests
 
 - Version `0.2.7` in `Directory.Build.props`, both manifests, `build.ps1` and the installer. The app reads it from the assembly through `AppVersion`.
-- Self-test grows from 12 to 33 checks, plus 1 opt-in full check-command run (`ATOM_SELFTEST_CHECKS=1`).
+- Self-test grows from 12 to 52 checks, plus opt-in runs of all check commands (`ATOM_SELFTEST_CHECKS=1`) and of all 20 ready-made power plans (`ATOM_SELFTEST_POWER=1`).
+
+## 10. Windows Debloat removes any app
+
+- 0.2.6 only listed the `debloat.json` groups; on a typical PC just 2 of them were installed, so most preinstalled apps (Cortana, Photos, Paint 3D, 3D Viewer, Wallet, Store, extensions…) could not be removed.
+- The scan now also lists every other installed app package under OTHER INSTALLED APPS, and packages Windows marks as not removable under WINDOWS COMPONENTS (ADVANCED), with readable names.
+- Removal per package: `Remove-AppxPackage -AllUsers`; if Windows refuses, the AppX end-of-life marker is set for every account and removal is retried, then per user. Provisioned copies are removed and a `Deprovisioned` marker stops feature updates from reinstalling the app.
+- Never listed or removed: shell, Start, Settings, sign-in, lock screen, Windows Search, print dialog, frameworks and runtimes (`DebloatService.NeverRemove`). Badges ADVANCED and CAUTION; SELECT ALL skips both; the confirmation names them.
+- Files: `Apps/DebloatService.cs`, `Domain/Maintenance/MaintenanceModels.cs`, `Ui/ViewModels/Pages/DebloatViewModel.cs`, `Ui/Views/DebloatView.xaml`.
+
+## 11. Power Plans
+
+- Activation always reported "did not become active": the active-plan read-back searched powercfg output with an anchored GUID pattern and never matched. The same bug failed tweaks that switch power schemes. Fixed with an unanchored pattern.
+- Plans are listed through the Windows power API (`powrprof.dll`), so names are correct on non-English Windows; powercfg is the fallback. A plan name containing `*` is no longer taken for the active one.
+- Imports and applies run one at a time (the new plan is found by comparing lists). Ready-made plans show ACTIVE or ACTIVATE once installed. Imported plans can be deleted (not built-in, not active).
+- On Modern Standby PCs a failed activation explains why.
+- Files: `Power/PowerPlanService.cs`, `Power/NativePowerSchemes.cs` (new), `Ui/ViewModels/Pages/PowerPlansViewModel.cs`, `Ui/Views/PowerPlansView.xaml`.
+
+## 12. Tweaks
+
+- Verified all 234: 170 registry tweaks pass apply → ON → revert → OFF in a sandbox key; 245 PowerShell actions and checks parse; all 234 checks run.
+- A service that the Windows edition does not have is skipped with a log line instead of failing the whole tweak.
+- Switching off one of the 7 one-way tweaks now says it cannot be undone (0.2.6 reported success and changed nothing).
+- Files: `Tweaks/TweakExecutor.cs`.
+
+## 13. Repairs
+
+- Windows Update: full component reset (stop and wait, rename caches to `*.atom.bak`, clear the BITS queue, default service permissions and start types, WinHTTP proxy reset, re-register update libraries, re-enable update tasks, start a scan).
+- Store: restores Delivery Optimization and the other services it needs, removes Store block policies, clears the cache, re-registers Store, purchase and App Installer packages, reinstalls the Store if missing.
+- Audio: real restart of the audio stack and vendor audio services; audio effects devices re-enabled.
+- Windows Security: re-registered the wrong package name (`Microsoft.SecHealthUI`), so the app was never repaired; now `Microsoft.Windows.SecHealthUI`. Also clears real-time protection policies and updates definitions.
+- Time: three time servers; re-registers the time service when a resync fails, and reports failure if it still fails.
+- Network: also resets the WinHTTP and user proxy, TCP auto-tuning, DHCP/DNS service start types, ARP and NetBIOS caches.
+- WMI rebuilds performance counters; Shell also removes the legacy `IconCache.db`.
+- Files: `Fixes/SystemFixService.cs`, `Ui/ViewModels/Pages/FixesViewModel.cs`.
+
+## 14. Scrolling
+
+- The wheel did nothing over text boxes and over lists that were not scrollable (the whole Installed Apps list): their inner scroll area took the wheel. It also stopped at the end of an inner list, and item-based lists jumped about 138 rows per notch.
+- The wheel is now routed at the window to the innermost area that can still move, then the page, with smooth scrolling on or off. Item-based lists scroll a few rows; dragging the scrollbar or a page change stops the animation.
+- Files: `Ui/SmoothScroll.cs`, `Ui/ScrollReset.cs`.
+
+## 15. Search
+
+- Covers pages, tweaks, repairs, App Installer apps, shortcuts, cleaner tasks and ready-made power plans (0.2.6: tweaks only, 12 results).
+- Ranked: every word must match in any order; title before keywords before description; one typo allowed; up to 40 results, about 0.1 ms per query; the index is built while the window is idle.
+- Up/Down move the highlight while typing; Enter opens it; the page scrolls to the row and outlines it.
+- Files: `Ui/SearchIndex.cs` (new), `Ui/SearchFocus.cs` (new), `Ui/ShellViewModel.cs`, `Ui/MainWindow.xaml(.cs)`.
+
+## 16. Tests
+
+- New self-test files `SelfTestTweaks.cs` and `SelfTestScroll.cs`; checks for debloat, native plan list, power plans (opt-in), tweaks, scrolling and search. 52 checks in the default run.

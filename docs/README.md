@@ -1,6 +1,6 @@
 # AtomToolBox documentation
 
-Applies to version `0.2.7`. Updated 2026-12-01.
+Applies to version `0.2.8`. Updated 2026-12-24.
 
 | Document | Answers | Reader |
 |---|---|---|
@@ -9,7 +9,7 @@ Applies to version `0.2.7`. Updated 2026-12-01.
 | [02 Architecture and core](02_ARCHITECTURE_AND_CORE.md) | How does it work inside? | Developers, security |
 | [03 Build and operations](03_BUILD_AND_OPERATIONS.md) | How do we build, test and release? | Developers, release |
 | [Changelog](../CHANGELOG.md) | What changed in each version? | Everyone |
-| [Release records](releases/0.2.7/RELEASE_NOTES.md) | What shipped and what was checked? | Release |
+| [Release records](releases/0.2.8/RELEASE_NOTES.md) | What shipped and what was checked? | Release |
 
 ## Reference
 

@@ -1,0 +1,2 @@
+# catalog.sha256 is the hash of these exact bytes; other line endings make the app refuse the catalog.
+src/AtomToolbox/Atom.Toolbox.Infrastructure/Catalog/tweaks.json text eol=lf

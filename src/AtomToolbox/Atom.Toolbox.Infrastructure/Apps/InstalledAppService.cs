@@ -13,7 +13,7 @@ namespace Atom.Toolbox.Infrastructure.Apps;
 /// Desktop applications come from the native Uninstall registry keys (fast, no shell);
 /// MSIX/Store packages come from a single Get-AppxPackage pass.
 /// </summary>
-public sealed partial class InstalledAppService(IProcessRunner processes) : IInstalledAppService
+public sealed partial class InstalledAppService(IProcessRunner processes, IEnvironmentService environment) : IInstalledAppService
 {
     private static readonly string[] UninstallRoots =
     [
@@ -21,39 +21,64 @@ public sealed partial class InstalledAppService(IProcessRunner processes) : IIns
         @"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"
     ];
 
+    internal static int ListedWaitSeconds { get; set; } = 20;
+
     private readonly object _gate = new();
-    private (DateTimeOffset Time, IReadOnlyList<InstalledApp> Apps)? _cache;
+    private (DateTimeOffset Time, int Changes, IReadOnlyList<InstalledApp> Apps)? _cache;
 
-    public async Task<IReadOnlyList<InstalledApp>> ListAsync(CancellationToken cancellationToken = default)
+    public async Task<IReadOnlyList<InstalledApp>> ListAsync(
+        IProgress<IReadOnlyList<InstalledApp>>? desktopApps = null,
+        CancellationToken cancellationToken = default)
     {
-        lock (_gate)
+        while (true)
         {
-            if (_cache is { } cached && DateTimeOffset.UtcNow - cached.Time < TimeSpan.FromMinutes(2))
+            var changes = AppChanges.Count;
+            lock (_gate)
             {
-                return cached.Apps;
+                if (_cache is { } cached && cached.Changes == changes && DateTimeOffset.UtcNow - cached.Time < TimeSpan.FromMinutes(2))
+                {
+                    return cached.Apps;
+                }
             }
+
+            var apps = new List<InstalledApp>();
+            apps.AddRange(await Task.Run(() => ReadRegistryApps().ToArray(), cancellationToken).ConfigureAwait(false));
+            desktopApps?.Report(Unique(apps));
+            apps.AddRange(await ReadStoreAppsAsync(cancellationToken).ConfigureAwait(false));
+
+            var unique = Unique(apps);
+            if (changes != AppChanges.Count)
+            {
+                continue; // Something was installed or removed while this was read.
+            }
+            lock (_gate)
+            {
+                _cache = (DateTimeOffset.UtcNow, changes, unique);
+            }
+            return unique;
         }
-
-        var apps = new List<InstalledApp>();
-        apps.AddRange(ReadRegistryApps());
-        apps.AddRange(await ReadStoreAppsAsync(cancellationToken).ConfigureAwait(false));
-
-        var unique = apps
-            .GroupBy(a => a.Name + "|" + a.Version, StringComparer.OrdinalIgnoreCase)
-            .Select(g => g.First())
-            .OrderBy(a => a.Name, StringComparer.CurrentCultureIgnoreCase)
-            .ToArray();
-
-        lock (_gate)
-        {
-            _cache = (DateTimeOffset.UtcNow, unique);
-        }
-        return unique;
     }
+
+    private static InstalledApp[] Unique(IEnumerable<InstalledApp> apps) => apps
+        .GroupBy(a => a.Name + "|" + a.Version, StringComparer.OrdinalIgnoreCase)
+        .Select(g => g.First())
+        .OrderBy(a => a.Name, StringComparer.CurrentCultureIgnoreCase)
+        .ToArray();
 
     public async Task<OperationResult> UninstallAsync(InstalledApp app, CancellationToken cancellationToken = default)
     {
-        Invalidate();
+        try
+        {
+            return await RemoveAsync(app, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            AppChanges.Add();
+        }
+    }
+
+    private async Task<OperationResult> RemoveAsync(InstalledApp app, CancellationToken cancellationToken)
+    {
         if (app.IsWindowsApp)
         {
             if (string.IsNullOrWhiteSpace(app.PackageFullName))
@@ -64,8 +89,10 @@ public sealed partial class InstalledAppService(IProcessRunner processes) : IIns
             var fullName = app.PackageFullName.Replace("'", "''");
             var script =
                 "$ErrorActionPreference='Stop'; " +
-                $"Get-AppxPackage -AllUsers | Where-Object {{ $_.PackageFullName -eq '{fullName}' }} | Remove-AppxPackage -AllUsers -ErrorAction Stop; " +
-                "Write-Output 'REMOVED'";
+                $"$p = @(Get-AppxPackage -AllUsers | Where-Object {{ $_.PackageFullName -eq '{fullName}' }}); " +
+                "if ($p.Count -eq 0) { throw 'Windows does not list this app any more. Refresh the list.' }; " +
+                "$p | Remove-AppxPackage -AllUsers -ErrorAction Stop; " +
+                $"if (Get-AppxPackage | Where-Object {{ $_.PackageFullName -eq '{fullName}' }}) {{ throw 'The app is still installed.' }}";
             var result = await processes.RunAsync(PowerShell.Command(script, TimeSpan.FromMinutes(2)), cancellationToken)
                 .ConfigureAwait(false);
             return result.Ok
@@ -78,56 +105,104 @@ public sealed partial class InstalledAppService(IProcessRunner processes) : IIns
             return OperationResult.Fail("This application has no uninstall command.");
         }
 
-        var command = app.UninstallString.Trim();
-        if (command.Contains("msiexec", StringComparison.OrdinalIgnoreCase))
+        if (Parse(app.UninstallString) is not { } command)
         {
-            var product = GuidPattern().Match(command);
-            if (product.Success)
-            {
-                var result = await processes.RunAsync(new ProcessRequest(
-                    "msiexec.exe",
-                    ["/x", product.Value, "/norestart"],
-                    Timeout: TimeSpan.FromMinutes(15)), cancellationToken).ConfigureAwait(false);
-                return result.Ok
-                    ? OperationResult.Success
-                    : OperationResult.Fail(FirstError(result) ?? "The MSI uninstall failed.");
-            }
+            return OperationResult.Fail("The program's uninstall command does not point to a file on this PC. Use Windows Settings > Apps.");
         }
 
-        var started = Process.Start(new ProcessStartInfo("cmd.exe", "/d /s /c \"" + command + "\"")
+        // Any normal program can write an HKCU entry, or replace a program in the user's own folders.
+        var limited = environment.IsElevated && (app.PerUser || InUserFolder(command.File));
+        int exitCode;
+        try
         {
-            UseShellExecute = false,
-            CreateNoWindow = true
-        });
-        if (started is null)
+            using var process = (limited ? UserRights.Start(command.File, command.Arguments, Environment.SystemDirectory) : null)
+                                ?? StartNormal(command.File, command.Arguments);
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(TimeSpan.FromMinutes(30));
+            await process.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
+            exitCode = process.ExitCode;
+        }
+        catch (OperationCanceledException)
         {
-            return OperationResult.Fail("The uninstaller could not be started.");
+            return OperationResult.Fail("The uninstaller did not finish in time.");
+        }
+        catch (System.ComponentModel.Win32Exception ex) when (limited && ex.NativeErrorCode == 740) // ELEVATION_REQUIRED
+        {
+            return OperationResult.Fail("This uninstaller wants administrator rights, but any program could have changed it. " +
+                                        "If you trust it, remove the app in Windows Settings > Apps.");
+        }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException or ArgumentException)
+        {
+            return OperationResult.Fail("The uninstaller could not be started: " + ex.Message);
         }
 
-        using (started)
+        if (exitCode == 1602)
         {
-            using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(15));
-            try
-            {
-                await started.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                return OperationResult.Fail("The uninstaller did not finish in time.");
-            }
-
-            return started.ExitCode == 0
-                ? OperationResult.Success
-                : OperationResult.Fail($"The uninstaller exited with code {started.ExitCode}.");
+            return OperationResult.Fail("The uninstall was cancelled.");
         }
+        // 1641 and 3010: removed, Windows wants a restart.
+        if (exitCode is not (0 or 1641 or 3010))
+        {
+            return OperationResult.Fail($"The uninstaller exited with code {exitCode}.");
+        }
+
+        // Many uninstallers copy themselves, start the copy and end at once.
+        for (var second = 0; second < ListedWaitSeconds && StillListed(app); second++)
+        {
+            await Task.Delay(1000, cancellationToken).ConfigureAwait(false);
+        }
+        return StillListed(app)
+            ? OperationResult.Fail("The uninstaller ran, but Windows still lists the app. Finish the uninstaller's window, then refresh the list.")
+            : OperationResult.Success;
     }
 
-    public void Invalidate()
+    /// <summary>Program and arguments of an uninstall command, without cmd. Null when the program is not found.</summary>
+    internal static (string File, string Arguments)? Parse(string command)
     {
-        lock (_gate)
+        command = command.Trim();
+        // 0.2.7 passed the product code without its braces, which msiexec takes for a file name.
+        if (MsiPattern().Match(command) is { Success: true } msi && CleanStart.Find("msiexec.exe") is { } msiexec)
         {
-            _cache = null;
+            return (msiexec, $"/x {{{msi.Groups["product"].Value}}} /norestart");
         }
+
+        if (command.StartsWith('"'))
+        {
+            var end = command.IndexOf('"', 1);
+            return end > 1 && CleanStart.Find(command[1..end]) is { } quoted ? (quoted, command[(end + 1)..].Trim()) : null;
+        }
+        // Without quotes: the first ".exe" that is a real file, so "C:\Program.exe" is never tried by accident.
+        foreach (Match match in ProgramEnd().Matches(command))
+        {
+            if (CleanStart.Find(command[..match.Index] + match.Groups["ext"].Value) is { } file)
+            {
+                return (file, command[(match.Index + match.Groups["ext"].Length)..].Trim());
+            }
+        }
+        var space = command.IndexOf(' ');
+        return CleanStart.Find(space < 0 ? command : command[..space]) is { } bare ? (bare, space < 0 ? "" : command[(space + 1)..].Trim()) : null;
+    }
+
+    private static bool InUserFolder(string file) => Path.GetFullPath(file).StartsWith(
+        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+
+    private static Process StartNormal(string file, string arguments)
+    {
+        var start = new ProcessStartInfo(file, arguments) { UseShellExecute = false, WorkingDirectory = Environment.SystemDirectory };
+        CleanStart.Apply(start);
+        return Process.Start(start) ?? throw new InvalidOperationException("Windows did not start it.");
+    }
+
+    private static bool StillListed(InstalledApp app)
+    {
+        if (app.RegistryPath?.Split('|') is not [var path, var bits])
+        {
+            return false;
+        }
+        var view = bits == "32" ? RegistryView.Registry32 : RegistryView.Registry64;
+        using var hive = RegistryKey.OpenBaseKey(app.PerUser ? RegistryHive.CurrentUser : RegistryHive.LocalMachine, view);
+        using var entry = hive.OpenSubKey(path[(path.IndexOf('\\') + 1)..]);
+        return entry?.GetValue("DisplayName") is not null;
     }
 
     private static IEnumerable<InstalledApp> ReadRegistryApps()
@@ -171,10 +246,12 @@ public sealed partial class InstalledAppService(IProcessRunner processes) : IIns
                             entry.GetValue("Publisher")?.ToString()?.Trim() ?? "",
                             entry.GetValue("DisplayVersion")?.ToString()?.Trim() ?? "",
                             size is int kb ? Math.Max(0, kb) : 0,
-                            entry.GetValue("UninstallString")?.ToString() ?? "",
+                            CleanStart.Expand(entry.GetValue("UninstallString", null, RegistryValueOptions.DoNotExpandEnvironmentNames)?.ToString() ?? ""),
                             false,
                             null,
-                            entry.GetValue("InstallLocation")?.ToString());
+                            entry.GetValue("InstallLocation")?.ToString(),
+                            hive == RegistryHive.CurrentUser,
+                            entry.Name + (view == RegistryView.Registry32 ? "|32" : "|64"));
                     }
                 }
             }
@@ -246,14 +323,15 @@ public sealed partial class InstalledAppService(IProcessRunner processes) : IIns
             ? value.GetString() ?? ""
             : "";
 
-    private static string Quote(string value) => "'" + value.Replace("'", "''") + "'";
-
     private static string? FirstError(ProcessResult result)
     {
         var text = result.StandardError.Length > 0 ? result.StandardError : result.StandardOutput;
         return text.Split('\n', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault()?.Trim();
     }
 
-    [GeneratedRegex(@"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")]
-    private static partial Regex GuidPattern();
+    [GeneratedRegex(@"^""?([a-z]:\\[^""]*\\)?msiexec(\.exe)?""?\s.*\{(?<product>[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12})\}", RegexOptions.IgnoreCase)]
+    private static partial Regex MsiPattern();
+
+    [GeneratedRegex(@"(?<ext>\.(exe|com|bat|cmd))(?=\s|$)", RegexOptions.IgnoreCase)]
+    private static partial Regex ProgramEnd();
 }

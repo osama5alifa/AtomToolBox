@@ -1,12 +1,11 @@
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Threading;
 
 namespace Atom.Toolbox.Desktop.Ui;
 
 /// <summary>
-/// Resets a page's scroll position when its view model changes. The shell reuses a single
-/// view instance per page type, so without this a new page would inherit the previous offset.
+/// Every visit starts at the top of the page. The shell keeps the views of visited pages, so
+/// without this a page would come back scrolled to where it was left.
 /// </summary>
 public static class ScrollReset
 {
@@ -29,26 +28,20 @@ public static class ScrollReset
             return;
         }
 
-        viewer.DataContextChanged -= OnDataContextChanged;
+        viewer.IsVisibleChanged -= OnVisibleChanged;
         if (e.NewValue is true)
         {
-            viewer.DataContextChanged += OnDataContextChanged;
+            viewer.IsVisibleChanged += OnVisibleChanged;
         }
     }
 
-    private static void OnDataContextChanged(object sender, DependencyPropertyChangedEventArgs e)
+    private static void OnVisibleChanged(object sender, DependencyPropertyChangedEventArgs e)
     {
-        if (sender is not ScrollViewer viewer)
+        if (sender is ScrollViewer viewer)
         {
-            return;
+            SmoothScroll.Cancel(viewer);
+            viewer.ScrollToTop(); // Done by the next layout, so before the page is drawn.
+            viewer.ScrollToLeftEnd();
         }
-
-        viewer.Dispatcher.BeginInvoke(
-            new Action(() =>
-            {
-                viewer.ScrollToTop();
-                viewer.ScrollToLeftEnd();
-            }),
-            DispatcherPriority.Loaded);
     }
 }

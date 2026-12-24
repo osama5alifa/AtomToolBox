@@ -29,6 +29,9 @@ public static class CatalogResources
 
     public static byte[] ReadPowerPlan(string resourceName) => ReadBytes(resourceName);
 
+    /// <summary>A setup that ships inside the app ("bundled" in apps.json).</summary>
+    public static byte[] ReadSetup(string fileName) => ReadBytes("Atom.Toolbox.Atom.Toolbox.Infrastructure.Assets." + fileName);
+
     private static TweakCatalog LoadTweaks()
     {
         var json = ReadText("Catalog.tweaks.json");
@@ -46,7 +49,7 @@ public static class CatalogResources
     {
         var items = JsonSerializer.Deserialize<List<AppDto>>(ReadText("Catalog.apps.json"), JsonOptions) ?? [];
         return items.Select(a => new AppCatalogEntry(
-            a.Id, a.Name, a.Category, a.Url, a.Filename, a.Type ?? "exe_inno")).ToArray();
+            a.Id, a.Name, a.Category, a.Url, a.Filename, a.Type ?? "exe_inno", a.Publishers ?? [])).ToArray();
     }
 
     private static IReadOnlyList<DebloatCatalogEntry> LoadDebloat()
@@ -126,6 +129,7 @@ public static class CatalogResources
         public string Url { get; init; } = "";
         public string Filename { get; init; } = "";
         public string? Type { get; init; }
+        public List<string>? Publishers { get; init; }
     }
 
     private sealed class DebloatDto
@@ -245,7 +249,6 @@ public sealed class TweakCatalog : ITweakCatalog
         TweakActionKinds.Process,
         TweakActionKinds.PowerShell,
         TweakActionKinds.Accent,
-        TweakActionKinds.Batch,
-        TweakActionKinds.Shell
+        TweakActionKinds.RestartExplorer
     };
 }

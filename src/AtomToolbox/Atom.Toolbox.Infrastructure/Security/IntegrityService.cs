@@ -33,38 +33,46 @@ public sealed class IntegrityService : IIntegrityService
     public Task<OperationResult> VerifyAsync(CancellationToken cancellationToken = default) =>
         Task.FromResult(_result.Value);
 
+    /// <summary>The embedded tweaks.json has the hash stored in catalog.sha256.</summary>
+    internal static bool CatalogMatches() => CheckCatalog() is null;
+
+    private static string? CheckCatalog()
+    {
+        var assembly = Assembly.GetExecutingAssembly();
+        var names = assembly.GetManifestResourceNames();
+        var catalogName = names.FirstOrDefault(n => n.EndsWith(".Catalog.tweaks.json", StringComparison.OrdinalIgnoreCase));
+        var hashName = names.FirstOrDefault(n => n.EndsWith(".Catalog.catalog.sha256", StringComparison.OrdinalIgnoreCase));
+        if (catalogName is null || hashName is null)
+        {
+            return "The embedded catalog is missing.";
+        }
+
+        byte[] catalogBytes;
+        using (var stream = assembly.GetManifestResourceStream(catalogName)!)
+        using (var memory = new MemoryStream())
+        {
+            stream.CopyTo(memory);
+            catalogBytes = memory.ToArray();
+        }
+
+        string expected;
+        using (var stream = assembly.GetManifestResourceStream(hashName)!)
+        using (var reader = new StreamReader(stream))
+        {
+            expected = reader.ReadToEnd().Trim();
+        }
+
+        var actual = Convert.ToHexString(SHA256.HashData(catalogBytes));
+        return string.Equals(expected, actual, StringComparison.OrdinalIgnoreCase) ? null : "The tweak catalog failed its integrity check.";
+    }
+
     private static OperationResult Verify()
     {
         try
         {
-            var assembly = Assembly.GetExecutingAssembly();
-            var names = assembly.GetManifestResourceNames();
-            var catalogName = names.FirstOrDefault(n => n.EndsWith(".Catalog.tweaks.json", StringComparison.OrdinalIgnoreCase));
-            var hashName = names.FirstOrDefault(n => n.EndsWith(".Catalog.catalog.sha256", StringComparison.OrdinalIgnoreCase));
-            if (catalogName is null || hashName is null)
+            if (CheckCatalog() is { } problem)
             {
-                return OperationResult.Fail("The embedded catalog is missing.");
-            }
-
-            byte[] catalogBytes;
-            using (var stream = assembly.GetManifestResourceStream(catalogName)!)
-            using (var memory = new MemoryStream())
-            {
-                stream.CopyTo(memory);
-                catalogBytes = memory.ToArray();
-            }
-
-            string expected;
-            using (var stream = assembly.GetManifestResourceStream(hashName)!)
-            using (var reader = new StreamReader(stream))
-            {
-                expected = reader.ReadToEnd().Trim();
-            }
-
-            var actual = Convert.ToHexString(SHA256.HashData(catalogBytes));
-            if (!string.Equals(expected, actual, StringComparison.OrdinalIgnoreCase))
-            {
-                return OperationResult.Fail("The tweak catalog failed its integrity check.");
+                return OperationResult.Fail(problem);
             }
 
             if (Debugger.IsAttached || IsDebuggerPresent())

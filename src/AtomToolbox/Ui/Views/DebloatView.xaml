@@ -16,8 +16,18 @@
                     <StackPanel Grid.Column="1" Margin="10,0,0,0">
                         <StackPanel Orientation="Horizontal">
                             <TextBlock Text="{Binding Name}" Style="{StaticResource TweakName}" />
-                            <Border Padding="5,1,5,1" BorderBrush="{DynamicResource Border}" BorderThickness="1"
+                            <Border Padding="5,1,5,1" BorderThickness="1"
                                     Margin="8,1,0,0" Visibility="{Binding HasBadge, Converter={StaticResource BoolToVis}}">
+                                <Border.Style>
+                                    <Style TargetType="Border">
+                                        <Setter Property="BorderBrush" Value="{DynamicResource Border}" />
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding IsAdvanced}" Value="True">
+                                                <Setter Property="BorderBrush" Value="{DynamicResource Warning}" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </Border.Style>
                                 <TextBlock Text="{Binding Badge}" Style="{StaticResource Mono}" FontSize="8" />
                             </Border>
                         </StackPanel>
@@ -42,7 +52,7 @@
                         </TextBlock>
                     </Grid>
                 </Border>
-                <ItemsControl ItemsSource="{Binding Rows}" />
+                <ItemsControl ItemsPanel="{StaticResource Rows}" ItemsSource="{Binding Rows}" />
             </StackPanel>
         </DataTemplate>
     </UserControl.Resources>
@@ -117,7 +127,7 @@
                 </TextBlock>
             </Grid>
 
-            <ItemsControl ItemsSource="{Binding Groups}" />
+            <ItemsControl ItemsPanel="{StaticResource Rows}" ItemsSource="{Binding Groups}" />
             <TextBlock Text="{Binding EmptyMessage}" Margin="4,8,0,0">
                 <TextBlock.Style>
                     <Style TargetType="TextBlock" BasedOn="{StaticResource TweakDesc}">

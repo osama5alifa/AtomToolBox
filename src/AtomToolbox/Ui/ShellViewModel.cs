@@ -35,6 +35,7 @@ public sealed class SearchResultViewModel
     public required string Subtitle { get; init; }
     public required string Tag { get; init; }
     public required string PageId { get; init; }
+    public string? FocusName { get; init; }
 }
 
 public sealed class ShellViewModel : ObservableObject
@@ -62,6 +63,12 @@ public sealed class ShellViewModel : ObservableObject
     private bool _isToastVisible;
     private CancellationTokenSource? _toastSource;
     private bool _initialized;
+    private readonly Lazy<SearchIndex> _searchIndex;
+    private ObservableCollection<SearchResultViewModel> _searchResults = new();
+    private string? _pendingFocus;
+    private readonly Dictionary<string, PageViewModel> _kept = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<PageViewModel, Task> _loading = new();
+    private Task? _headerRefresh;
 
     public ShellViewModel(
         ITweakCatalog catalog,
@@ -81,24 +88,23 @@ public sealed class ShellViewModel : ObservableObject
         _themeApplier = themeApplier;
 
         NavigateCommand = new RelayCommand(parameter => Navigate((parameter as NavItemViewModel)?.Id));
-        OpenSearchResultCommand = new RelayCommand(parameter =>
-        {
-            if (parameter is SearchResultViewModel result)
-            {
-                SearchText = "";
-                Navigate(result.PageId);
-            }
-        });
+        OpenSearchResultCommand = new RelayCommand(parameter => OpenSearchResult(parameter as SearchResultViewModel));
         MinimizeCommand = new RelayCommand(() => WindowStateCommand?.Invoke("minimize"));
         MaximizeCommand = new RelayCommand(() => WindowStateCommand?.Invoke("maximize"));
         CloseCommand = new RelayCommand(() => WindowStateCommand?.Invoke("close"));
         DismissToastCommand = new RelayCommand(() => IsToastVisible = false);
 
         NavGroups = BuildNavigation();
+        _searchIndex = new Lazy<SearchIndex>(BuildSearchIndex);
     }
 
     public IReadOnlyList<NavGroupViewModel> NavGroups { get; }
-    public ObservableCollection<SearchResultViewModel> SearchResults { get; } = new();
+    /// <summary>Replaced as a whole on each query, so the list re-renders once instead of per item.</summary>
+    public ObservableCollection<SearchResultViewModel> SearchResults
+    {
+        get => _searchResults;
+        private set => Set(ref _searchResults, value);
+    }
     public ICommand NavigateCommand { get; }
     public ICommand OpenSearchResultCommand { get; }
     public ICommand MinimizeCommand { get; }
@@ -155,9 +161,22 @@ public sealed class ShellViewModel : ObservableObject
     public bool ShowToastSub => ToastSub.Length > 0;
 
     public string VersionText => "Atom ToolBox v" + Atom.Toolbox.Infrastructure.SystemInfo.AppVersion.Text;
-    public string LogoPath => _settings.Current.Theme == AppTheme.Light
-        ? "pack://application:,,,/Assets/Logos/logo-light.png"
-        : "pack://application:,,,/Assets/Logos/logo-dark.png";
+    /// <summary>Shown 42 px high; the files are 126 px, which is sharp up to 300% display scaling.</summary>
+    public System.Windows.Media.ImageSource Logo => LoadLogo(_settings.Current.Theme == AppTheme.Light
+        ? "pack://application:,,,/Assets/Logos/small/logo-light.png"
+        : "pack://application:,,,/Assets/Logos/small/logo-dark.png");
+
+    internal static System.Windows.Media.Imaging.BitmapImage LoadLogo(string uri)
+    {
+        var image = new System.Windows.Media.Imaging.BitmapImage();
+        image.BeginInit();
+        image.UriSource = new Uri(uri, UriKind.Absolute);
+        image.DecodePixelHeight = 126;
+        image.CacheOption = System.Windows.Media.Imaging.BitmapCacheOption.OnLoad;
+        image.EndInit();
+        image.Freeze();
+        return image;
+    }
 
     public async Task InitializeAsync()
     {
@@ -167,16 +186,25 @@ public sealed class ShellViewModel : ObservableObject
         }
         _initialized = true;
 
-        var startPage = Environment.GetEnvironmentVariable("ATOM_START_PAGE");
+        var startPage = Atom.Toolbox.Infrastructure.SystemInfo.TestMode.Variable("ATOM_START_PAGE");
         Navigate(string.IsNullOrWhiteSpace(startPage) ? "dashboard" : startPage);
         ModestUpdate();
         await RefreshHeaderAsync().ConfigureAwait(true);
 
         var integrity = await _integrity.VerifyAsync().ConfigureAwait(true);
         IntegrityText = integrity.Ok ? "SYSTEM_SECURE" : "INTEGRITY_WARN";
+
+        // Build the search index when the window is idle, so the first keystroke has no delay.
+        _ = System.Windows.Application.Current?.Dispatcher.BeginInvoke(
+            new Action(() => _ = _searchIndex.Value),
+            System.Windows.Threading.DispatcherPriority.ApplicationIdle);
     }
 
-    public async Task RefreshHeaderAsync()
+    /// <summary>Quick page changes share one reading instead of queueing up.</summary>
+    public Task RefreshHeaderAsync() =>
+        _headerRefresh is { IsCompleted: false } running ? running : _headerRefresh = ReadHeaderAsync();
+
+    private async Task ReadHeaderAsync()
     {
         try
         {
@@ -227,34 +255,56 @@ public sealed class ShellViewModel : ObservableObject
 
         _pages.SetShell(this);
         CurrentPage?.Deactivate();
-        var page = _pages.Create(pageId);
+        var page = PageFor(pageId);
         if (page is null)
         {
             return;
         }
 
+        page.Activate();
+        if (ReferenceEquals(page, CurrentPage))
+        {
+            CurrentPage = null; // Opening the page that is open starts it at the top again.
+        }
         CurrentPage = page;
         CurrentTitle = page.Title;
+        PageShown?.Invoke();
         _ = LoadPageAsync(page);
-        UpdateActiveNav(pageId);    }
+        UpdateActiveNav(pageId);
+    }
+
+    /// <summary>A visited page is kept: its rows, its log and a change that still runs are there on return.</summary>
+    private PageViewModel? PageFor(string pageId)
+    {
+        if (!_kept.TryGetValue(pageId, out var page) && _pages.Create(pageId) is { } created)
+        {
+            _kept[pageId] = page = created;
+        }
+        return page;
+    }
 
     private async Task LoadPageAsync(PageViewModel page)
     {
         try
         {
-            await page.LoadAsync().ConfigureAwait(true);
-            if (!ReferenceEquals(CurrentPage, page))
+            // Coming back while the page still reads its data: wait for that reading, start no second one.
+            if (!_loading.TryGetValue(page, out var load) || load.IsCompleted)
             {
-                return;
+                _loading[page] = load = page.LoadAsync();
             }
-
-            await RefreshHeaderAsync().ConfigureAwait(true);
-            PageReady?.Invoke();
+            await load.ConfigureAwait(true);
         }
         catch (Exception ex)
         {
             ShowToast("PAGE FAILED TO LOAD", ex.Message);
             AppLog.Error("page-load", ex);
+            return;
+        }
+
+        if (ReferenceEquals(CurrentPage, page))
+        {
+            PageReady?.Invoke();
+            _ = RefreshHeaderAsync();
         }
     }
 
@@ -269,32 +319,157 @@ public sealed class ShellViewModel : ObservableObject
         }
     }
 
+    /// <summary>The new page is on screen; its data may still be loading.</summary>
+    public event Action? PageShown;
+
+    /// <summary>The page's data is loaded.</summary>
     public event Action? PageReady;
 
     private void RebuildSearch(string text)
     {
-        SearchResults.Clear();
         var query = text.Trim();
-        if (query.Length == 0)
+        IReadOnlyList<SearchEntry> found = query.Length == 0 ? [] : _searchIndex.Value.Search(query, 40);
+
+        // Same results as before (typing one more letter often changes nothing): keep the list.
+        if (found.Count == SearchResults.Count &&
+            found.Select(e => (e.PageId, e.Title)).SequenceEqual(SearchResults.Select(r => (r.PageId, r.Title))))
         {
-            IsSearchOpen = false;
-            Raise(nameof(HasSearchResults));
+            IsSearchOpen = found.Count > 0;
             return;
         }
 
-        foreach (var (page, tweak) in _catalog.Search(query).Take(12))
+        SearchResults = new ObservableCollection<SearchResultViewModel>(found.Select(e => new SearchResultViewModel
         {
-            SearchResults.Add(new SearchResultViewModel
-            {
-                Title = tweak.Name,
-                Subtitle = tweak.Description,
-                Tag = page.Tag,
-                PageId = page.Id
-            });
-        }
-
+            Title = e.Title,
+            Subtitle = e.Subtitle,
+            Tag = e.Tag,
+            PageId = e.PageId,
+            FocusName = e.FocusName
+        }));
         IsSearchOpen = SearchResults.Count > 0;
         Raise(nameof(HasSearchResults));
+    }
+
+    /// <summary>Opens the result's page; the window then scrolls to and highlights the row.</summary>
+    public void OpenSearchResult(SearchResultViewModel? result)
+    {
+        if (result is null)
+        {
+            return;
+        }
+        SearchText = "";
+        IsSearchOpen = false;
+        _pendingFocus = result.FocusName;
+        Navigate(result.PageId);
+    }
+
+    /// <summary>The row to highlight on the page that just loaded, once.</summary>
+    public string? TakePendingFocus()
+    {
+        var focus = _pendingFocus;
+        _pendingFocus = null;
+        return focus;
+    }
+
+    private static readonly Dictionary<string, string> PageKeywords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["dashboard"] = "home overview system info cpu gpu ram",
+        ["monitor"] = "background processes cpu ram memory usage block kill",
+        ["shortcuts"] = "windows tools control panel msconfig regedit device manager services",
+        ["windows"] = "tweaks optimize explorer system performance",
+        ["gaming"] = "fps latency game mode input lag optimize",
+        ["gpu"] = "graphics nvidia amd intel driver",
+        ["power"] = "cpu performance battery throttling",
+        ["network"] = "internet ping latency tcp dns wifi",
+        ["privacy"] = "telemetry tracking ads diagnostics data collection",
+        ["fixes"] = "repair fix broken troubleshoot reset problem",
+        ["contextmenu"] = "right click explorer menu copy path take ownership powershell here",
+        ["brave"] = "browser brave debloat",
+        ["debloat"] = "remove uninstall bloatware preinstalled apps xbox cortana store appx",
+        ["cleaner"] = "clean temp junk cache disk space free",
+        ["powerplans"] = "power plan scheme ultimate performance battery",
+        ["startup"] = "startup boot autorun programs login",
+        ["personalize"] = "theme dark mode taskbar start menu appearance accent",
+        ["backup"] = "restore point registry backup",
+        ["apps"] = "install download apps installer software",
+        ["applist"] = "uninstall installed programs software remove",
+        ["history"] = "undo revert history log changes",
+        ["settings"] = "theme dark light smooth scrolling license preferences",
+        ["winupdate"] = "windows update pause drivers",
+        ["dns"] = "dns server resolver latency",
+        ["drivers"] = "drivers update hardware",
+        ["advpower"] = "advanced power settings hidden"
+    };
+
+    /// <summary>
+    /// Pages, every catalog tweak, and the rows of pages whose rows are fixed (repairs, apps,
+    /// shortcuts, cleaner tasks, ready-made power plans). Those pages are only constructed here;
+    /// nothing is loaded or run.
+    /// </summary>
+    private SearchIndex BuildSearchIndex()
+    {
+        var entries = new List<SearchEntry>();
+        foreach (var item in NavGroups.SelectMany(g => g.Items).Where(i => i.Id != "optimizer"))
+        {
+            entries.Add(new SearchEntry(item.Label, "Open the " + item.Label.ToLowerInvariant() + " page", "PAGE", item.Id,
+                Keywords: PageKeywords.GetValueOrDefault(item.Id, ""), Boost: 6));
+        }
+
+        foreach (var page in _catalog.Pages)
+        {
+            foreach (var tweak in page.Tweaks)
+            {
+                entries.Add(new SearchEntry(tweak.Name, tweak.Description, page.Tag, page.Id, tweak.Name, tweak.Id.Replace('_', ' ')));
+            }
+        }
+
+        var rowPages = new (string Id, string Tag)[]
+        {
+            ("fixes", "FIX"), ("apps", "APP"), ("shortcuts", "SHORTCUT"), ("cleaner", "CLEANER")
+        };
+        _pages.SetShell(this);
+        foreach (var (id, tag) in rowPages)
+        {
+            try
+            {
+                var page = PageFor(id);
+                if (page is null)
+                {
+                    continue;
+                }
+                foreach (var row in page.Sections.SelectMany(s => s.Items))
+                {
+                    var name = row.GetType().GetProperty("Name")?.GetValue(row) as string;
+                    if (string.IsNullOrWhiteSpace(name))
+                    {
+                        continue;
+                    }
+                    var description = row.GetType().GetProperty("Description")?.GetValue(row) as string ?? page.Title;
+                    entries.Add(new SearchEntry(name, description, tag, id, name));
+                }
+            }
+            catch (Exception ex)
+            {
+                AppLog.Error("search-index:" + id, ex);
+            }
+        }
+
+        try
+        {
+            if (PageFor("powerplans") is Pages.PowerPlansViewModel plans)
+            {
+                foreach (var plan in plans.BundledPlans)
+                {
+                    entries.Add(new SearchEntry(plan.Name, plan.Description, "POWER PLAN", "powerplans", plan.Name, "power plan scheme"));
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("search-index:powerplans", ex);
+        }
+
+        return new SearchIndex(entries);
     }
 
     public void ShowToast(string message, string? sub = null)
@@ -324,10 +499,9 @@ public sealed class ShellViewModel : ObservableObject
     public async Task ApplyThemeAsync(AppTheme theme)
     {
         await _themeApplier(theme).ConfigureAwait(true);
-        Raise(nameof(LogoPath));
     }
 
-    public void RefreshThemeDependentState() => Raise(nameof(LogoPath));
+    public void RefreshThemeDependentState() => Raise(nameof(Logo));
 
     private IReadOnlyList<NavGroupViewModel> BuildNavigation()
     {

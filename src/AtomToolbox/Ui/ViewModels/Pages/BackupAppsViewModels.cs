@@ -10,6 +10,8 @@ public sealed class BackupViewModel : PageViewModel
     private readonly IBackupService _backup;
     private readonly IEnvironmentService _environment;
     private readonly Action<string, string?> _toast;
+    private IReadOnlyList<RestorePoint>? _points;
+    private IReadOnlyList<RegistryBackup> _backups = [];
 
     public BackupViewModel(IBackupService backup, IEnvironmentService environment, Action<string, string?> toast)
     {
@@ -27,19 +29,29 @@ public sealed class BackupViewModel : PageViewModel
         IReadOnlyList<RegistryBackup> backups = [];
         try
         {
-            points = await _backup.ListRestorePointsAsync();
             backups = await _backup.ListBackupsAsync();
+            if (Sections.Count == 0)
+            {
+                Build(null, backups);
+            }
+            points = await _backup.ListRestorePointsAsync();
         }
         catch (Exception ex)
         {
             Console.Write($"NOTE: {ex.Message}");
         }
 
-        Build(points, backups);
+        if (_points is null || !_points.SequenceEqual(points) || !_backups.SequenceEqual(backups))
+        {
+            Build(points, backups);
+        }
     }
 
-    private void Build(IReadOnlyList<RestorePoint> points, IReadOnlyList<RegistryBackup> backups)
+    /// <summary><paramref name="points"/> is null while Windows is still listing them.</summary>
+    private void Build(IReadOnlyList<RestorePoint>? points, IReadOnlyList<RegistryBackup> backups)
     {
+        _points = points;
+        _backups = backups;
         Sections.Clear();
 
         var restoreRows = new List<object>
@@ -60,12 +72,16 @@ public sealed class BackupViewModel : PageViewModel
                 }),
             new ActionRowViewModel(
                 "EXISTING POINTS",
-                $"{points.Count} restore point(s) found.",
+                points is null ? "Reading restore points..." : $"{points.Count} restore point(s) found.",
                 "REFRESH",
                 RefreshAsync)
         };
 
-        if (points.Count == 0)
+        if (points is null)
+        {
+            restoreRows.Add(new MessageViewModel { Text = "READING RESTORE POINTS..." });
+        }
+        else if (points.Count == 0)
         {
             restoreRows.Add(new MessageViewModel { Text = "NO RESTORE POINTS FOUND" });
         }
@@ -115,7 +131,8 @@ public sealed class BackupViewModel : PageViewModel
             {
                 backupRows.Add(new ActionRowViewModel(
                     backup.Name,
-                    $"{DashboardViewModel.FormatBytes(backup.SizeBytes)} | {backup.CreatedAt.LocalDateTime:g}",
+                    $"{DashboardViewModel.FormatBytes(backup.SizeBytes)} | {backup.CreatedAt.LocalDateTime:g}" +
+                    (backup.Unprotected ? " | MADE BY AN OLDER VERSION" : ""),
                     "RESTORE",
                     () => RestoreAsync(backup)));
             }
@@ -132,7 +149,7 @@ public sealed class BackupViewModel : PageViewModel
     private async Task<ActionOutcome> CreatePointAsync()
     {
         Console.Write("Creating restore point \"AtomToolBox\"...");
-        var result = await _backup.CreateRestorePointAsync();
+        var result = await RunningChanges.Run("CREATE RESTORE POINT", () => _backup.CreateRestorePointAsync());
         Console.Write(result.Ok ? "Restore point created." : $"ERROR: {result.Error}");
         if (result.Ok)
         {
@@ -149,7 +166,7 @@ public sealed class BackupViewModel : PageViewModel
     private async Task<ActionOutcome> CreateBackupAsync()
     {
         Console.Write("Exporting registry branches...");
-        var result = await _backup.CreateRegistryBackupAsync();
+        var result = await RunningChanges.Run("CREATE BACKUP", () => _backup.CreateRegistryBackupAsync());
         Console.Write(result.Ok ? $"{result.Value?.Count ?? 0} branch(es) exported." : $"ERROR: {result.Error}");
         if (result.Ok)
         {
@@ -172,15 +189,19 @@ public sealed class BackupViewModel : PageViewModel
     private async Task<ActionOutcome> RestoreAsync(RegistryBackup backup)
     {
         if (System.Windows.MessageBox.Show(
-                $"Import {backup.Name} into the registry? This overwrites the exported branches.",
+                $"Import {backup.Name} into the registry? This overwrites the exported branches." +
+                (backup.Unprotected
+                    ? $"\n\nAn older version saved this file in a folder that any program on this PC can change:\n{backup.FilePath}\n\nContinue only if you trust the programs on this PC."
+                    : ""),
                 "Atom ToolBox",
                 System.Windows.MessageBoxButton.YesNo,
-                System.Windows.MessageBoxImage.Warning) != System.Windows.MessageBoxResult.Yes)
+                System.Windows.MessageBoxImage.Warning,
+                System.Windows.MessageBoxResult.No) != System.Windows.MessageBoxResult.Yes)
         {
             return new ActionOutcome(true, "CANCELLED");
         }
 
-        var result = await _backup.RestoreAsync(backup);
+        var result = await RunningChanges.Run(backup.Name, () => _backup.RestoreAsync(backup));
         Console.Write(result.Ok ? $"Registry backup restored: {backup.Name}" : $"ERROR: {result.Error}");
         _toast(result.Ok ? "BACKUP RESTORED" : "RESTORE FAILED", backup.Name);
         return new ActionOutcome(result.Ok, result.Ok ? "RESTORED" : "FAILED");
@@ -246,7 +267,7 @@ public sealed class AppsViewModel : PageViewModel
                 }
             });
 
-            var result = await _installer.InstallAsync(app, progress, ConfirmUntrustedAsync);
+            var result = await RunningChanges.Run("INSTALL " + app.Name, () => _installer.InstallAsync(app, progress, ConfirmUntrustedAsync));
             if (result.Ok)
             {
                 ProgressPercent = 100;
@@ -273,7 +294,7 @@ public sealed class AppsViewModel : PageViewModel
         System.Windows.Application.Current.Dispatcher.InvokeAsync(() =>
             System.Windows.MessageBox.Show(
                 message,
-                "Atom ToolBox - installer not verified",
+                "Atom ToolBox - check this file",
                 System.Windows.MessageBoxButton.YesNo,
                 System.Windows.MessageBoxImage.Warning,
                 System.Windows.MessageBoxResult.No) == System.Windows.MessageBoxResult.Yes).Task;

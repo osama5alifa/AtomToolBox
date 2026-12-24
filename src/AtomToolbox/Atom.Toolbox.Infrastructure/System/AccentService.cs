@@ -11,12 +11,22 @@ namespace Atom.Toolbox.Infrastructure.SystemInfo;
 /// values, the derived Start palette, an ImmersiveColorSet broadcast and a shell restart.
 /// Implemented natively so the accent tweaks no longer depend on a PowerShell helper.
 /// </summary>
-public sealed class AccentService(
+public class AccentService(
     RegistryStore registry,
     IEnvironmentService environment)
 {
     private const string DwmKey = @"Software\Microsoft\Windows\DWM";
     private const string AccentKey = @"Software\Microsoft\Windows\CurrentVersion\Explorer\Accent";
+
+    /// <summary>Every value an accent colour change writes.</summary>
+    internal static readonly (string Path, string Name)[] Values =
+    [
+        (DwmKey, "AccentColor"),
+        (DwmKey, "ColorizationColor"),
+        (AccentKey, "AccentColorMenu"),
+        (AccentKey, "StartColorMenu"),
+        (AccentKey, "AccentPalette")
+    ];
 
     private static readonly byte[] StockBluePalette =
     [
@@ -55,9 +65,15 @@ public sealed class AccentService(
             return OperationResult.Fail("Windows did not store the accent values (read-back mismatch).");
         }
 
+        Refresh();
+        return OperationResult.Success;
+    }
+
+    /// <summary>Makes the desktop pick up new accent values.</summary>
+    public virtual void Refresh()
+    {
         BroadcastColorChange();
         environment.RestartExplorer();
-        return OperationResult.Success;
     }
 
     private byte[] BuildPalette(byte r, byte g, byte b)

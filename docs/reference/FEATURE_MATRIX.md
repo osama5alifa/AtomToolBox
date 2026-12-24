@@ -1,6 +1,6 @@
 # Feature matrix
 
-Applies to version `0.2.7`. Counts taken on 2026-12-01 from the catalog files with PowerShell.
+Applies to version `0.2.8`. Counts taken on 2026-12-24 from the catalog files with a script.
 
 ## 1. Pages
 
@@ -26,7 +26,7 @@ Applies to version `0.2.7`. Counts taken on 2026-12-01 from the catalog files wi
 | Advanced | Advanced Power, Windows Update, DNS Optimizer, Driver Hub | `advpower`, `winupdate`, `dns`, `drivers` | Placeholder pages marked PRO. No function. | — | `ProGateViewModel` |
 | Advanced | Get Atom Optimizer | `optimizer` | Opens `https://www.atom-os.com/optimizer` | Browser | `ShellViewModel.Navigate` |
 | Management & Safety | Backup & Restore | `backup` | Restore points, registry export/import of 6 branches | `SRSetRestorePointW`, `reg.exe` | `BackupViewModel` |
-| Management & Safety | App Installer | `apps` | 51 apps in 4 categories | `HttpClient` download, Authenticode check, vendor installer | `AppsViewModel` |
+| Management & Safety | App Installer | `apps` | 52 apps in 5 categories: 51 downloads and the bundled Atom StartMenu | `HttpClient` download, file type, signature and publisher check, vendor installer; the bundled setup runs with the user's rights | `AppsViewModel` |
 | Management & Safety | Installed Apps | `applist` | Desktop and Store apps, uninstall | Uninstall registry keys, PowerShell AppX | `InstalledAppsViewModel` |
 | Management & Safety | History | `history` | Up to 200 entries, revert, revert all | `history.json` | `HistoryViewModel` |
 | Management & Safety | Settings | `settings` | Theme, smooth scrolling, clear saved toggle state, audit export, links | `settings.json` | `SettingsViewModel` |
@@ -35,23 +35,25 @@ Applies to version `0.2.7`. Counts taken on 2026-12-01 from the catalog files wi
 
 | Action kind | In apply lists | In revert lists |
 |---|---|---|
-| `registry` | 251 | 215 |
-| `registry-delete` | 0 | 29 |
-| `service` | 27 | 23 |
-| `powercfg` | 45 | 44 |
+| `registry` | 257 | 103 |
+| `registry-delete` | 0 | 152 |
+| `service` | 28 | 24 |
+| `powercfg` | 45 | 47 |
 | `power-scheme` | 1 | 0 |
 | `process` | 14 | 14 |
-| `powershell` | 11 | 4 |
+| `powershell` | 9 | 1 |
 | `accent` | 10 | 10 |
-| `batch` | 1 | 0 |
+| `restart-explorer` | 1 | 1 |
 
 | Fact | Value |
 |---|---|
 | Pages / tweaks | 8 / 234 (all free) |
-| Tweaks marked `requiresAdmin` | 126 |
-| Tweaks verified by registry read-back | 170 |
-| Tweaks that rely on a `check` command | 64 |
-| Tweaks with no revert actions | 7: `remove_teams`, `remove_phone_link`, `remove_dev_home`, `remove_edge`, `remove_onedrive`, `disable_bitlocker`, `disable_windows_ai` |
+| Tweaks marked `requiresAdmin` | 127 |
+| Tweaks verified by registry read-back | 171 |
+| Tweaks verified by reading the service, power, boot or network setting | 54 |
+| Tweaks that rely on a `check` command | 9 |
+| Tweak rows that ask before they run (`warning`) | 23 |
+| Tweaks with no general revert actions | 8: `remove_teams`, `remove_phone_link`, `remove_dev_home`, `remove_edge`, `remove_onedrive`, `disable_bitlocker` (cannot be undone); `disable_remote`, `msi_mode` (undone from the saved state only) |
 
 Per-tweak detail: [TWEAK_CATALOG.md](TWEAK_CATALOG.md). Builder coverage report: `tools/catalog-report.txt`.
 
@@ -59,8 +61,7 @@ Per-tweak detail: [TWEAK_CATALOG.md](TWEAK_CATALOG.md). Builder coverage report:
 
 | Catalog | File | Entries |
 |---|---|---|
-| Apps | `apps.json` | 51 (41 `exe_inno`, 8 `msi`, 1 `zip_extract`, 1 `portable`) |
+| Apps | `apps.json` | 52 (40 `exe_inno`, 9 `msi`, 1 `zip_extract`, 1 `portable`, 1 `bundled`); 41 with a known publisher |
 | Debloat | `debloat.json` | 37 groups |
 | Power plans | `powerplans.json` + `*.pow` | 20 + 20 files |
 | Shortcuts | `shortcuts.json` | 9 categories, 85 items |
-| Helper scripts | `Assets/Scripts/**/*.ps1` | 5: `menu_tool`, `debloat_tool`, `accent_set`, `timer_res`, `startup_tool` |

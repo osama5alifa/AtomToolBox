@@ -1,6 +1,7 @@
 // AtomToolBox standalone installer (.NET Framework 4.x, C# 5, built with csc from build.ps1).
 // The application payload is embedded as resource "payload.zip" and extracted straight into the
-// install folder; no temp folder is needed. Every step is logged (see SetupLog).
+// install folder; no temp folder is needed. Only files of the payload are ever replaced or removed.
+// Every step is logged (see SetupLog). Tests: AtomToolboxSetupTest.cs, run by "build.ps1 -Task Test".
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -20,9 +21,14 @@ namespace AtomToolboxSetup
 {
     internal static class Program
     {
+        [DllImport("kernel32.dll")]
+        private static extern bool SetDefaultDllDirectories(uint flags);
+
         [STAThread]
         private static int Main(string[] args)
         {
+            // Setup runs from Downloads: Windows DLLs must come from System32, not from the folder beside this file.
+            SetDefaultDllDirectories(0x800);
             AppDomain.CurrentDomain.UnhandledException += delegate(object sender, UnhandledExceptionEventArgs e)
             {
                 Fatal(e.ExceptionObject as Exception);
@@ -50,7 +56,7 @@ namespace AtomToolboxSetup
                 }
             }
 
-            SetupLog.Write("Start: " + (uninstall ? "uninstall" : "install") + " " + InstallEngine.Version +
+            SetupLog.Write("Start: " + (uninstall ? "uninstall" : "install") + " " + InstallEngine.Build +
                            ", args=[" + string.Join(" ", args) + "], exe=" + Application.ExecutablePath);
             SetupLog.Write("System: " + Environment.OSVersion.VersionString + ", 64-bit OS=" + Environment.Is64BitOperatingSystem +
                            ", 64-bit process=" + Environment.Is64BitProcess + ", arch=" + InstallEngine.OsArchitecture() +
@@ -64,6 +70,12 @@ namespace AtomToolboxSetup
             {
                 problem = "AtomToolBox Setup needs administrator rights." + Environment.NewLine + Environment.NewLine +
                           "Right-click AtomToolbox-Setup.exe and choose \"Run as administrator\", or sign in with an administrator account.";
+            }
+            if (problem == null)
+            {
+                int level = InstallEngine.IntegrityLevel();
+                SetupLog.Write("Integrity level: 0x" + level.ToString("X"));
+                problem = InstallEngine.TooFewRights(level);
             }
             if (problem != null)
             {
@@ -171,6 +183,11 @@ namespace AtomToolboxSetup
                 {
                     Directory.CreateDirectory(folder);
                     string path = Path.Combine(folder, "AtomToolBox-Setup.log");
+                    // Setup runs as administrator: a link here would let any program choose the file it writes to.
+                    if (InstallEngine.IsLink(folder) || InstallEngine.IsLink(path))
+                    {
+                        continue;
+                    }
                     File.AppendAllText(path, "");
                     _path = path;
                     return;
@@ -205,8 +222,19 @@ namespace AtomToolboxSetup
     internal static class InstallEngine
     {
         public const string AppName = "AtomToolBox";
-        public const string Version = "0.2.7";
+        public const string Version = "0.2.8";
+
+        /// <summary>Version and build date, for example "0.2.8+2026-12-22". build.ps1 adds the attribute.</summary>
+        public static readonly string Build = ReadBuild();
+
+        private static string ReadBuild()
+        {
+            object[] found = typeof(InstallEngine).Assembly.GetCustomAttributes(typeof(AssemblyInformationalVersionAttribute), false);
+            return found.Length == 0 ? Version : ((AssemblyInformationalVersionAttribute)found[0]).InformationalVersion;
+        }
+
         public const string ExeName = "AtomToolbox.exe";
+        internal const string SavedFolder = ".replaced-by-setup";
         public const string UninstallKey = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\AtomToolBox";
 
         public static string DefaultTarget
@@ -280,6 +308,58 @@ namespace AtomToolboxSetup
             }
         }
 
+        /// <summary>
+        /// Windows runs a file from a folder labelled "Low" with almost no write rights, also for an administrator.
+        /// The setup cannot raise itself, so it says what to do before anything is changed. An unknown level (-1) passes.
+        /// </summary>
+        public static string TooFewRights(int level)
+        {
+            if (level < 0 || level >= 0x2000)
+            {
+                return null;
+            }
+            return "Windows gives this setup too few rights to install, because the folder it is in is marked as not trusted. Nothing was changed." +
+                   Environment.NewLine + Environment.NewLine +
+                   "Copy this file to your desktop and start the copy:" + Environment.NewLine + Application.ExecutablePath;
+        }
+
+        /// <summary>The integrity level of this process: 0x1000 low, 0x2000 medium, 0x3000 high, -1 unknown.</summary>
+        public static int IntegrityLevel()
+        {
+            const int tokenIntegrityLevel = 25;
+            IntPtr buffer = IntPtr.Zero;
+            try
+            {
+                using (WindowsIdentity identity = WindowsIdentity.GetCurrent())
+                {
+                    int length;
+                    GetTokenInformation(identity.Token, tokenIntegrityLevel, IntPtr.Zero, 0, out length);
+                    if (length <= 0)
+                    {
+                        return -1;
+                    }
+                    buffer = Marshal.AllocHGlobal(length);
+                    if (!GetTokenInformation(identity.Token, tokenIntegrityLevel, buffer, length, out length))
+                    {
+                        return -1;
+                    }
+                    string sid = new SecurityIdentifier(Marshal.ReadIntPtr(buffer)).Value; // S-1-16-<level>
+                    return int.Parse(sid.Substring(sid.LastIndexOf('-') + 1), System.Globalization.CultureInfo.InvariantCulture);
+                }
+            }
+            catch
+            {
+                return -1;
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(buffer);
+            }
+        }
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        private static extern bool GetTokenInformation(IntPtr token, int kind, IntPtr buffer, int size, out int needed);
+
         public static void StopApp()
         {
             foreach (Process process in Process.GetProcessesByName(Path.GetFileNameWithoutExtension(ExeName)))
@@ -310,29 +390,20 @@ namespace AtomToolboxSetup
                 StopApp();
             }
 
-            // 1. Make room. Rename the old install so it can be restored if anything fails.
-            string backup = null;
-            if (Directory.Exists(target))
+            // Only a new folder, an empty one or an AtomToolBox install: everything else holds somebody's files.
+            if (Directory.Exists(target) && !File.Exists(Path.Combine(target, ExeName)) &&
+                !Directory.Exists(Path.Combine(target, SavedFolder)) && Directory.GetFileSystemEntries(target).Length > 0)
             {
-                string candidate = target + ".old-" + DateTime.Now.ToString("yyyyMMdd-HHmmss");
-                try
-                {
-                    Directory.Move(target, candidate);
-                    backup = candidate;
-                    SetupLog.Write("Old install moved to " + backup);
-                }
-                catch (Exception ex)
-                {
-                    // Folder open in Explorer or similar: install over it in place instead.
-                    SetupLog.Write("Could not rename the old folder (" + ex.Message + "); installing in place.");
-                    ClearFolder(target);
-                }
+                throw new IOException(target + " already contains other files. Choose an empty folder. Nothing was changed.");
             }
 
+            // 1. Replace file by file. Each old file is kept in SavedFolder until everything is in place.
+            string saved = Path.Combine(target, SavedFolder);
+            List<string> written = new List<string>();
             try
             {
                 Directory.CreateDirectory(target);
-                result.FileCount = ExtractPayload(target, report);
+                result.FileCount = ExtractPayload(target, saved, written, report);
 
                 result.ExePath = Path.Combine(target, ExeName);
                 if (!File.Exists(result.ExePath) || !File.Exists(Path.Combine(target, "AtomToolbox.dll")))
@@ -344,7 +415,7 @@ namespace AtomToolboxSetup
             catch (Exception ex)
             {
                 SetupLog.Write("Install failed: " + ex);
-                RollBack(target, backup);
+                RollBack(target, saved, written);
                 throw;
             }
 
@@ -376,26 +447,15 @@ namespace AtomToolboxSetup
                 Try(result, "Apps & Features entry", delegate { Register(target, result.ExePath); });
             }
 
-            // 3. The new install works: the backup is no longer needed.
-            if (backup != null)
-            {
-                try
-                {
-                    Directory.Delete(backup, true);
-                    SetupLog.Write("Removed old install " + backup);
-                }
-                catch (Exception ex)
-                {
-                    SetupLog.Write("Old install left at " + backup + ": " + ex.Message);
-                }
-            }
+            // 3. The new install is complete: the replaced files are no longer needed.
+            RemoveSaved(target, saved);
 
             report(100, "Installed.");
             SetupLog.Write("Install finished with " + result.Warnings.Count + " warning(s)");
             return result;
         }
 
-        private static int ExtractPayload(string target, Action<int, string> report)
+        private static int ExtractPayload(string target, string saved, List<string> written, Action<int, string> report)
         {
             report(2, "Extracting application files...");
             using (Stream stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("payload.zip"))
@@ -410,14 +470,9 @@ namespace AtomToolboxSetup
                     int total = archive.Entries.Count;
                     int index = 0;
                     int files = 0;
-                    string root = Path.GetFullPath(target).TrimEnd('\\') + "\\";
                     foreach (ZipArchiveEntry entry in archive.Entries)
                     {
-                        string destination = Path.GetFullPath(Path.Combine(target, entry.FullName.Replace('/', '\\')));
-                        if (!destination.StartsWith(root, StringComparison.OrdinalIgnoreCase))
-                        {
-                            throw new IOException("The installer payload contains an invalid path: " + entry.FullName);
-                        }
+                        string destination = Inside(target, entry.FullName);
 
                         if (entry.Name.Length == 0)
                         {
@@ -428,7 +483,12 @@ namespace AtomToolboxSetup
                             Directory.CreateDirectory(Path.GetDirectoryName(destination));
                             try
                             {
-                                entry.ExtractToFile(destination, true);
+                                if (File.Exists(destination))
+                                {
+                                    Save(destination, Inside(saved, entry.FullName));
+                                }
+                                written.Add(entry.FullName);
+                                entry.ExtractToFile(destination, false);
                             }
                             catch (Exception ex)
                             {
@@ -449,40 +509,147 @@ namespace AtomToolboxSetup
             }
         }
 
-        private static void ClearFolder(string folder)
+        /// <summary>The full path of a payload file. Refuses paths that leave the folder, also through a link.</summary>
+        private static string Inside(string folder, string name)
         {
-            foreach (string file in Directory.GetFiles(folder, "*", SearchOption.AllDirectories))
+            string root = Path.GetFullPath(folder).TrimEnd('\\') + "\\";
+            string path = Path.GetFullPath(Path.Combine(root, name.Replace('/', '\\')));
+            if (!path.StartsWith(root, StringComparison.OrdinalIgnoreCase))
             {
-                try
+                throw new IOException("The installer payload contains an invalid path: " + name);
+            }
+            for (string part = path.TrimEnd('\\'); part.Length > root.Length; part = Path.GetDirectoryName(part))
+            {
+                if (IsLink(part))
                 {
-                    File.SetAttributes(file, FileAttributes.Normal);
-                    File.Delete(file);
+                    throw new IOException(part + " is a link to another place. Remove it and try again.");
                 }
-                catch (Exception ex)
-                {
-                    throw new IOException("Could not replace " + file + ". It is in use. Close AtomToolBox and try again. (" + ex.Message + ")", ex);
-                }
+            }
+            return path;
+        }
+
+        internal static bool IsLink(string path)
+        {
+            try
+            {
+                return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
+            }
+            catch (FileNotFoundException)
+            {
+                return false;
+            }
+            catch (DirectoryNotFoundException)
+            {
+                return false;
             }
         }
 
-        private static void RollBack(string target, string backup)
+        /// <summary>Moves a file out of the way. A copy left by an interrupted setup is the older one and stays.</summary>
+        private static void Save(string file, string copy)
         {
-            if (backup == null)
+            if (File.Exists(copy))
             {
+                File.SetAttributes(file, FileAttributes.Normal);
+                File.Delete(file);
                 return;
             }
+            Directory.CreateDirectory(Path.GetDirectoryName(copy));
+            File.Move(file, copy);
+        }
+
+        /// <summary>Removes what this run wrote and puts every saved file back, also those of an earlier interrupted run.</summary>
+        private static void RollBack(string target, string saved, List<string> written)
+        {
+            bool complete = true;
+            foreach (string name in PayloadFiles())
+            {
+                try
+                {
+                    string file = Inside(target, name);
+                    string copy = Inside(saved, name);
+                    bool hasCopy = File.Exists(copy);
+                    if (hasCopy || written.Contains(name))
+                    {
+                        File.Delete(file);
+                    }
+                    if (hasCopy)
+                    {
+                        File.Move(copy, file);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    complete = false;
+                    SetupLog.Write("Could not put back " + name + ": " + ex.Message);
+                }
+            }
+            RemoveEmptyFolders(target);
+            SetupLog.Write(complete ? "Put the previous files back" : "Some previous files are still in " + saved + "; run setup again to finish");
+        }
+
+        /// <summary>SavedFolder only ever holds AtomToolBox files that setup moved there itself.</summary>
+        private static void RemoveSaved(string target, string saved)
+        {
             try
             {
-                if (Directory.Exists(target))
+                if (Directory.Exists(saved) && !IsLink(saved))
                 {
-                    Directory.Delete(target, true);
+                    Directory.Delete(saved, true);
                 }
-                Directory.Move(backup, target);
-                SetupLog.Write("Rolled back to the previous install");
             }
             catch (Exception ex)
             {
-                SetupLog.Write("Rollback failed; previous install is at " + backup + ": " + ex.Message);
+                SetupLog.Write("Replaced files left at " + saved + ": " + ex.Message);
+            }
+        }
+
+        internal static List<string> PayloadFiles()
+        {
+            List<string> names = new List<string>();
+            using (Stream stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("payload.zip"))
+            {
+                if (stream != null)
+                {
+                    using (ZipArchive archive = new ZipArchive(stream, ZipArchiveMode.Read))
+                    {
+                        foreach (ZipArchiveEntry entry in archive.Entries)
+                        {
+                            if (entry.Name.Length > 0)
+                            {
+                                names.Add(entry.FullName);
+                            }
+                        }
+                    }
+                }
+            }
+            return names;
+        }
+
+        /// <summary>Removes the empty folders of the payload, then the target itself when nothing is left in it.</summary>
+        private static void RemoveEmptyFolders(string target)
+        {
+            List<string> folders = new List<string>();
+            foreach (string name in PayloadFiles())
+            {
+                for (string part = Path.GetDirectoryName(name.Replace('/', '\\')); !string.IsNullOrEmpty(part); part = Path.GetDirectoryName(part))
+                {
+                    foreach (string root in new string[] { target, Path.Combine(target, SavedFolder) })
+                    {
+                        string folder = Path.Combine(root, part);
+                        if (!folders.Contains(folder))
+                        {
+                            folders.Add(folder);
+                        }
+                    }
+                }
+            }
+            folders.Sort(delegate(string a, string b) { return b.Length.CompareTo(a.Length); });
+            folders.Add(Path.Combine(target, SavedFolder));
+            folders.Add(target);
+            foreach (string folder in folders)
+            {
+                // Not recursive: Windows refuses to delete a folder that still holds something.
+                try { Directory.Delete(folder); } catch (IOException) { } catch (UnauthorizedAccessException) { }
             }
         }
 
@@ -559,50 +726,119 @@ namespace AtomToolboxSetup
             return DefaultTarget;
         }
 
-        public static void Uninstall(string target, Action<int, string> report)
+        /// <summary>Removes the files setup installed, and nothing else. Returns a note when files were left.</summary>
+        public static string Uninstall(InstallOptions options, Action<int, string> report)
         {
+            string target = Path.GetFullPath(options.TargetDirectory);
             SetupLog.Write("Uninstall from " + target);
-            // Safety: never empty a folder that is not an AtomToolBox install (for example Downloads).
+            // Safety: never touch a folder that is not an AtomToolBox install (for example Downloads).
             if (Directory.Exists(target) && !File.Exists(Path.Combine(target, ExeName)))
             {
                 throw new InvalidOperationException(target + " is not an AtomToolBox folder (no " + ExeName + "). Nothing was removed.");
             }
-            StopApp();
+            if (options.StopRunningApp)
+            {
+                StopApp();
+            }
 
             report(15, "Removing shortcuts...");
-            foreach (string folder in DefaultShortcutFolders)
+            if (!options.Register || IsRegistered(target))
             {
-                try { File.Delete(Path.Combine(folder, AppName + ".lnk")); } catch { }
-            }
-            try { Directory.Delete(DefaultShortcutFolders[1], true); } catch { }
-            try { Registry.LocalMachine.DeleteSubKeyTree(UninstallKey, false); } catch (Exception ex) { SetupLog.Write("Registry: " + ex.Message); }
-
-            report(45, "Removing application files...");
-            string self = Application.ExecutablePath;
-            if (Directory.Exists(target))
-            {
-                foreach (string file in Directory.GetFiles(target))
+                foreach (string folder in options.ShortcutFolders)
                 {
-                    if (!string.Equals(file, self, StringComparison.OrdinalIgnoreCase))
+                    try { File.Delete(Path.Combine(folder, AppName + ".lnk")); } catch (Exception ex) { SetupLog.Write("Shortcut: " + ex.Message); }
+                    if (string.Equals(Path.GetFileName(folder), AppName, StringComparison.OrdinalIgnoreCase))
                     {
-                        try { File.Delete(file); } catch (Exception ex) { SetupLog.Write("Keep " + file + ": " + ex.Message); }
+                        try { Directory.Delete(folder); } catch (Exception ex) { SetupLog.Write("Start menu folder: " + ex.Message); }
                     }
                 }
-                foreach (string dir in Directory.GetDirectories(target))
+                if (options.Register)
                 {
-                    try { Directory.Delete(dir, true); } catch (Exception ex) { SetupLog.Write("Keep " + dir + ": " + ex.Message); }
+                    try { Registry.LocalMachine.DeleteSubKeyTree(UninstallKey, false); } catch (Exception ex) { SetupLog.Write("Registry: " + ex.Message); }
                 }
+            }
 
-                // The running uninstaller cannot delete itself: remove it and the folder after exit.
-                ProcessStartInfo cleanup = new ProcessStartInfo("cmd.exe",
-                    "/d /c ping 127.0.0.1 -n 3 >nul & del /f /q \"" + self + "\" & rmdir /s /q \"" + target + "\"");
-                cleanup.WindowStyle = ProcessWindowStyle.Hidden;
+            report(45, "Removing application files...");
+            if (!Directory.Exists(target))
+            {
+                report(100, "Removed.");
+                return null;
+            }
+
+            string self = Application.ExecutablePath;
+            string uninstaller = Path.Combine(target, "Uninstall.exe");
+            bool runsFromTarget = string.Equals(self, uninstaller, StringComparison.OrdinalIgnoreCase);
+            List<string> names = PayloadFiles();
+            // The one runtime file whose name contains the .NET version, so an update can leave an old one.
+            foreach (string file in Directory.GetFiles(target, "mscordaccore_*.dll"))
+            {
+                names.Add(Path.GetFileName(file));
+            }
+            names.Add("Uninstall.exe");
+            foreach (string name in names)
+            {
+                try
+                {
+                    string file = Inside(target, name);
+                    if (File.Exists(file) && !(runsFromTarget && string.Equals(file, uninstaller, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        File.SetAttributes(file, FileAttributes.Normal);
+                        File.Delete(file);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    SetupLog.Write("Keep " + name + ": " + ex.Message);
+                }
+            }
+            RemoveSaved(target, Path.Combine(target, SavedFolder));
+            RemoveEmptyFolders(target);
+
+            string note = null;
+            if (Directory.Exists(target))
+            {
+                List<string> left = new List<string>();
+                foreach (string entry in Directory.GetFileSystemEntries(target))
+                {
+                    if (!runsFromTarget || !string.Equals(entry, uninstaller, StringComparison.OrdinalIgnoreCase))
+                    {
+                        left.Add(Path.GetFileName(entry));
+                    }
+                }
+                if (left.Count > 0)
+                {
+                    note = "These items in " + target + " were left, because setup did not install them or they are in use: " +
+                           string.Join(", ", left.GetRange(0, Math.Min(5, left.Count)).ToArray()) + (left.Count > 5 ? ", ..." : "") + ".";
+                    SetupLog.Write(note);
+                }
+            }
+
+            if (runsFromTarget)
+            {
+                // The running uninstaller cannot delete itself. "rmdir" without /s removes the folder only when it is empty.
+                // Full paths and System32 as working folder: cmd would start a "ping.exe" from the current folder first.
+                string system = Environment.SystemDirectory;
+                ProcessStartInfo cleanup = new ProcessStartInfo(Path.Combine(system, "cmd.exe"),
+                    "/d /c \"\"" + Path.Combine(system, "PING.EXE") + "\" 127.0.0.1 -n 3 >nul & del /f /q \"" + self + "\" & rmdir \"" + target + "\"\"");
+                cleanup.UseShellExecute = false;
                 cleanup.CreateNoWindow = true;
-                cleanup.WorkingDirectory = Path.GetTempPath();
+                cleanup.WorkingDirectory = system;
                 Process.Start(cleanup);
             }
             report(100, "Removed.");
             SetupLog.Write("Uninstall finished");
+            return note;
+        }
+
+        /// <summary>False when Apps &amp; Features belongs to another copy of the app.</summary>
+        private static bool IsRegistered(string target)
+        {
+            using (RegistryKey key = Registry.LocalMachine.OpenSubKey(UninstallKey))
+            {
+                string location = key == null ? null : key.GetValue("InstallLocation") as string;
+                return string.IsNullOrEmpty(location) ||
+                       string.Equals(location.TrimEnd('\\'), target.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase);
+            }
         }
     }
 
@@ -731,7 +967,7 @@ namespace AtomToolboxSetup
 
             Label description = new Label();
             description.Text = uninstall
-                ? "This removes the application, shortcuts and the Apps & Features entry. Your settings in %LOCALAPPDATA%\\AtomToolBox are kept."
+                ? "This removes the app, its shortcuts and the Apps & Features entry. Tweaks that are ON stay on. Settings, undo data and backups are kept."
                 : "AtomToolBox will be installed to " + _installDir + ". Settings and history from an older version are kept.";
             description.AutoSize = false;
             description.Size = new Size(510, 42);
@@ -897,11 +1133,14 @@ namespace AtomToolboxSetup
         {
             try
             {
-                InstallEngine.Uninstall(_installDir, Report);
+                InstallOptions options = new InstallOptions();
+                options.TargetDirectory = _installDir;
+                options.ShortcutFolders = InstallEngine.DefaultShortcutFolders;
+                string note = InstallEngine.Uninstall(options, Report);
                 BeginInvoke(new Action(delegate
                 {
                     ExitCode = 0;
-                    Info(InstallEngine.AppName + " has been removed.", MessageBoxIcon.Information);
+                    Info(InstallEngine.AppName + " has been removed." + (note == null ? "" : Environment.NewLine + Environment.NewLine + note), MessageBoxIcon.Information);
                     Close();
                 }));
             }

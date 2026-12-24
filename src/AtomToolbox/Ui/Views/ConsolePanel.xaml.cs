@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Windows;
 using System.Windows.Controls;
 using Atom.Toolbox.Desktop.ViewModels.Items;
 
@@ -6,33 +7,24 @@ namespace Atom.Toolbox.Desktop.Views;
 
 public partial class ConsolePanel : UserControl
 {
-    private INotifyPropertyChanged? _observed;
-
     public ConsolePanel()
     {
         InitializeComponent();
         DataContextChanged += OnDataContextChanged;
     }
 
-    private void OnDataContextChanged(object sender, System.Windows.DependencyPropertyChangedEventArgs e)
+    /// <summary>Weak events: the page lives longer than its view and must not keep an old view in memory.</summary>
+    private void OnDataContextChanged(object sender, DependencyPropertyChangedEventArgs e)
     {
-        if (_observed is not null)
+        if (e.OldValue is ConsoleViewModel old)
         {
-            _observed.PropertyChanged -= OnSourceChanged;
+            PropertyChangedEventManager.RemoveHandler(old, OnTextChanged, nameof(ConsoleViewModel.Text));
         }
-
-        _observed = e.NewValue as INotifyPropertyChanged;
-        if (_observed is not null)
+        if (e.NewValue is ConsoleViewModel log)
         {
-            _observed.PropertyChanged += OnSourceChanged;
+            PropertyChangedEventManager.AddHandler(log, OnTextChanged, nameof(ConsoleViewModel.Text));
         }
     }
 
-    private void OnSourceChanged(object? sender, PropertyChangedEventArgs e)
-    {
-        if (e.PropertyName == nameof(ConsoleViewModel.Text))
-        {
-            Dispatcher.BeginInvoke(new Action(() => Scroller.ScrollToEnd()));
-        }
-    }
+    private void OnTextChanged(object? sender, PropertyChangedEventArgs e) => Dispatcher.BeginInvoke(() => Scroller.ScrollToEnd());
 }

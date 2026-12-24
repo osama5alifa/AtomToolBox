@@ -13,6 +13,7 @@ public sealed class ContextMenuViewModel : PageViewModel
     private readonly IEnvironmentService _environment;
     private readonly Action<string, string?> _toast;
     private readonly Dictionary<string, bool> _states = new(StringComparer.OrdinalIgnoreCase);
+    private readonly List<(ContextMenuDefinition Entry, ToggleRowViewModel Row)> _rows = [];
 
     public ContextMenuViewModel(IContextMenuService menu, IHistoryService history, IEnvironmentService environment,
         Action<string, string?> toast)
@@ -33,29 +34,39 @@ public sealed class ContextMenuViewModel : PageViewModel
 
     public override async Task LoadAsync()
     {
-        IsBusy = true;
+        IsBusy = _rows.Count == 0;
         BusyText = "READING CONTEXT-MENU STATE...";
         try
         {
             var state = await _menu.GetStateAsync();
-            _states.Clear();
-            foreach (var pair in state)
-            {
-                _states[pair.Key] = pair.Value;
-            }
-
-            var rows = new List<object>(_menu.Entries.Count);
             foreach (var definition in _menu.Entries)
             {
-                rows.Add(new ToggleRowViewModel(
-                    definition.Name,
-                    definition.Description,
-                    _states.GetValueOrDefault(definition.Id),
-                    desired => SetAsync(definition, desired)));
+                // An entry that is being changed right now is newer than what was just read.
+                if (_rows.Find(r => r.Entry.Id == definition.Id).Row is not { CanAct: false })
+                {
+                    _states[definition.Id] = state.GetValueOrDefault(definition.Id);
+                }
             }
 
-            Sections.Clear();
-            Sections.Add(new PageSectionViewModel { Items = rows, Margin = new System.Windows.Thickness(0) });
+            if (_rows.Count == 0)
+            {
+                foreach (var definition in _menu.Entries)
+                {
+                    _rows.Add((definition, new ToggleRowViewModel(
+                        definition.Name,
+                        definition.Description,
+                        _states[definition.Id],
+                        desired => SetAsync(definition, desired))));
+                }
+                Sections.Add(new PageSectionViewModel { Items = _rows.Select(r => (object)r.Row).ToArray(), Margin = new System.Windows.Thickness(0) });
+            }
+            else
+            {
+                foreach (var (entry, row) in _rows.Where(r => r.Row.CanAct))
+                {
+                    row.IsOn = _states[entry.Id];
+                }
+            }
             UpdatePreview();
         }
         catch (Exception ex)
@@ -73,7 +84,7 @@ public sealed class ContextMenuViewModel : PageViewModel
         OperationResult result;
         try
         {
-            result = await _menu.SetAsync(definition, desired);
+            result = await RunningChanges.Run(definition.Name, () => _menu.SetAsync(definition, desired));
         }
         catch (UnauthorizedAccessException)
         {
@@ -153,7 +164,10 @@ public sealed class MonitorViewModel : PageViewModel
     private readonly IEnvironmentService _environment;
     private readonly Action<string, string?> _toast;
     private readonly System.Windows.Threading.DispatcherTimer _timer;
+    private readonly System.Collections.ObjectModel.ObservableCollection<object> _rows = new();
     private bool _autoRefresh;
+    private string? _blockedShown;
+    private bool _refreshing;
 
     public MonitorViewModel(IMonitorService monitor, IEnvironmentService environment, Action<string, string?> toast)
     {
@@ -166,66 +180,69 @@ public sealed class MonitorViewModel : PageViewModel
         Toolbar.Add(new ActionButtonViewModel("REFRESH", new AsyncRelayCommand(RefreshAsync)));
 
         _timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
-        _timer.Tick += async (_, _) => await RefreshAsync();
+        _timer.Tick += async (_, _) =>
+        {
+            if (System.Windows.Application.Current?.MainWindow?.WindowState != System.Windows.WindowState.Minimized)
+            {
+                await RefreshAsync();
+            }
+        };
+        _rows.Add(new ToggleRowViewModel(
+            "AUTO REFRESH (5S)",
+            "Only refreshes while this page is visible. Default off for low-end PCs.",
+            false,
+            desired =>
+            {
+                _autoRefresh = desired;
+                if (desired) _timer.Start(); else _timer.Stop();
+                return Task.FromResult(ToggleOutcome.Success);
+            }));
     }
 
     public override async Task LoadAsync() => await RefreshAsync();
 
+    public override void Activate()
+    {
+        if (_autoRefresh)
+        {
+            _timer.Start();
+        }
+    }
+
     public override void Deactivate() => _timer.Stop();
 
+    /// <summary>Updates the existing rows; only new, gone or moved processes change the list.</summary>
     private async Task RefreshAsync()
     {
-        IsBusy = true;
+        if (_refreshing)
+        {
+            return;
+        }
+
+        _refreshing = true;
+        IsBusy = Sections.Count == 0;
         BusyText = "READING PROCESS LIST...";
         try
         {
             var processes = await _monitor.ListProcessesAsync();
             var blocked = await _monitor.ListBlockedAsync();
 
-            Sections.Clear();
-            var rows = new List<object>(processes.Count + 2)
+            UpdateRows(_rows, 1, processes, CreateRow);
+            if (Sections.Count == 0)
             {
-                new ToggleRowViewModel(
-                    "AUTO REFRESH (5S)",
-                    "Only refreshes while this page is visible. Default off for low-end PCs.",
-                    _autoRefresh,
-                    desired =>
-                    {
-                        _autoRefresh = desired;
-                        if (desired) _timer.Start(); else _timer.Stop();
-                        return Task.FromResult(ToggleOutcome.Success);
-                    })
-            };
-
-            foreach (var process in processes)
-            {
-                var bare = Path.GetFileNameWithoutExtension(process.Name);
-                var isProtected = ProtectedNames.Contains(bare);
-                var memory = process.MemoryMb >= 1024
-                    ? $"{process.MemoryMb / 1024d:0.00} GB"
-                    : $"{process.MemoryMb} MB";
-                rows.Add(new ProcessRowViewModel(
-                    process.Pid,
-                    process.Name,
-                    $"PID {process.Pid} | MEM {memory}",
-                    isProtected,
-                    () => KillAsync(process),
-                    () => BlockAsync(process.Name)));
+                Sections.Add(new PageSectionViewModel { Items = _rows, Margin = new System.Windows.Thickness(0) });
             }
 
-            Sections.Add(new PageSectionViewModel { Items = rows, Margin = new System.Windows.Thickness(0) });
-            Sections.Add(new PageSectionViewModel
+            var key = string.Join('|', blocked);
+            if (_blockedShown != key)
             {
-                Title = "BLOCKED APPLICATIONS",
-                IsCard = true,
-                Items = blocked.Count == 0
-                    ? [new MessageViewModel { Text = "NO BLOCKED APPLICATIONS" }]
-                    : blocked.Select(b => (object)new ActionRowViewModel(
-                        b.Executable,
-                        $"BLOCKED {b.BlockedAt.LocalDateTime:g}" + (b.HadDebugger ? " | PREVIOUS DEBUGGER VALUE SAVED" : ""),
-                        "UNBLOCK",
-                        () => UnblockAsync(b.Executable))).ToArray()
-            });
+                _blockedShown = key;
+                if (Sections.Count > 1)
+                {
+                    Sections.RemoveAt(1);
+                }
+                Sections.Add(BlockedSection(blocked));
+            }
 
             CountText = $"{processes.Count} PROCESSES (TOP BY MEMORY)";
         }
@@ -236,8 +253,70 @@ public sealed class MonitorViewModel : PageViewModel
         finally
         {
             IsBusy = false;
+            _refreshing = false;
         }
     }
+
+    private ProcessRowViewModel CreateRow(MonitorProcess process) => new(
+        process.Pid,
+        process.Name,
+        MemoryText(process),
+        ProtectedNames.Contains(Path.GetFileNameWithoutExtension(process.Name)),
+        () => KillAsync(process),
+        () => BlockAsync(process.Name));
+
+    private static string MemoryText(MonitorProcess process) =>
+        $"PID {process.Pid} | MEM " + (process.MemoryMb >= 1024 ? $"{process.MemoryMb / 1024d:0.00} GB" : $"{process.MemoryMb} MB");
+
+    /// <summary>Makes the rows from <paramref name="first"/> on match the list, reusing existing rows.</summary>
+    internal static void UpdateRows(
+        System.Collections.ObjectModel.ObservableCollection<object> rows, int first,
+        IReadOnlyList<MonitorProcess> processes, Func<MonitorProcess, ProcessRowViewModel> create)
+    {
+        for (var i = 0; i < processes.Count; i++)
+        {
+            var process = processes[i];
+            var target = first + i;
+            var found = -1;
+            for (var j = target; j < rows.Count && found < 0; j++)
+            {
+                if (rows[j] is ProcessRowViewModel row && row.Pid == process.Pid && row.Name == process.Name)
+                {
+                    found = j;
+                }
+            }
+
+            if (found < 0)
+            {
+                rows.Insert(target, create(process));
+                continue;
+            }
+            if (found != target)
+            {
+                rows.Move(found, target);
+            }
+            ((ProcessRowViewModel)rows[target]).Memory = MemoryText(process);
+        }
+
+        while (rows.Count > first + processes.Count)
+        {
+            rows.RemoveAt(rows.Count - 1);
+        }
+    }
+
+    private PageSectionViewModel BlockedSection(IReadOnlyList<BlockedApplication> blocked) => new()
+    {
+        Title = "BLOCKED APPLICATIONS",
+        IsCard = true,
+        Items = blocked.Count == 0
+            ? [new MessageViewModel { Text = "NO BLOCKED APPLICATIONS" }]
+            : blocked.Select(b => (object)new ActionRowViewModel(
+                b.Executable,
+                (b.IsActive ? $"BLOCKED {b.BlockedAt.LocalDateTime:g}" : "NOT ACTIVE: SAVED BY AN OLDER VERSION THAT DID NOT REALLY BLOCK IT. UNBLOCK REMOVES IT; BLOCK IT AGAIN TO MAKE IT WORK") +
+                (b.HadDebugger ? " | PREVIOUS DEBUGGER VALUE SAVED" : ""),
+                "UNBLOCK",
+                () => UnblockAsync(b.Executable))).ToArray()
+    };
 
     private async Task<ActionOutcome> KillAsync(MonitorProcess process)
     {
@@ -258,7 +337,7 @@ public sealed class MonitorViewModel : PageViewModel
             return new ActionOutcome(false, "ADMIN");
         }
 
-        var result = await _monitor.BlockAsync(name);
+        var result = await RunningChanges.Run("BLOCK " + name, () => _monitor.BlockAsync(name));
         Console.Write(result.Ok ? $"{name} blocked (reversible via UNBLOCK)." : $"ERROR: {result.Error}");
         _toast(result.Ok ? "APPLICATION BLOCKED" : "BLOCK FAILED", name);
         if (result.Ok)
@@ -270,7 +349,7 @@ public sealed class MonitorViewModel : PageViewModel
 
     private async Task<ActionOutcome> UnblockAsync(string name)
     {
-        var result = await _monitor.UnblockAsync(name);
+        var result = await RunningChanges.Run("UNBLOCK " + name, () => _monitor.UnblockAsync(name));
         Console.Write(result.Ok ? $"{name} unblocked." : $"ERROR: {result.Error}");
         if (result.Ok)
         {

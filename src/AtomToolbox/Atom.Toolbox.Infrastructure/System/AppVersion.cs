@@ -1,3 +1,5 @@
+using System.Reflection;
+
 namespace Atom.Toolbox.Infrastructure.SystemInfo;
 
 /// <summary>
@@ -8,6 +10,13 @@ namespace Atom.Toolbox.Infrastructure.SystemInfo;
 public static class AppVersion
 {
     public static string Text { get; } = Read();
+
+    /// <summary>Version and build date, for example "0.2.8+2026-12-22".</summary>
+    public static string Full { get; } =
+        typeof(AppVersion).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? Text;
+
+    /// <summary>The day this build was made, as "yyyy-MM-dd".</summary>
+    public static string BuildDate { get; } = Full[(Full.IndexOf('+') + 1)..];
 
     private static string Read()
     {

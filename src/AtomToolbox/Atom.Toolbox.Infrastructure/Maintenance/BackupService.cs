@@ -1,11 +1,13 @@
 using System.Globalization;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.Json;
 using Atom.Toolbox.Application.Abstractions;
 using Atom.Toolbox.Domain.Common;
 using Atom.Toolbox.Domain.Maintenance;
 using Atom.Toolbox.Infrastructure.Processes;
 using Atom.Toolbox.Infrastructure.Registry;
+using Atom.Toolbox.Infrastructure.Security;
 
 namespace Atom.Toolbox.Infrastructure.Maintenance;
 
@@ -27,15 +29,11 @@ public sealed class BackupService(
         (@"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced", "HKCU_Explorer_Advanced")
     ];
 
-    public string BackupDirectory
-    {
-        get
-        {
-            var path = Path.Combine(environment.AppDataDirectory, "backups");
-            Directory.CreateDirectory(path);
-            return path;
-        }
-    }
+    /// <summary>Backups are imported with administrator rights, so they sit where normal programs cannot change them.</summary>
+    public string BackupDirectory =>
+        Directory.CreateDirectory(Path.Combine(environment.ProtectedDirectory, "backups")).FullName;
+
+    private string OldBackupDirectory => Path.Combine(environment.AppDataDirectory, "backups");
 
     public Task<OperationResult> CreateRestorePointAsync(CancellationToken cancellationToken = default) =>
         Task.Run(() => CreateRestorePoint(), cancellationToken);
@@ -163,14 +161,12 @@ public sealed class BackupService(
 
     public Task<IReadOnlyList<RegistryBackup>> ListBackupsAsync(CancellationToken cancellationToken = default)
     {
-        var directory = BackupDirectory;
-        var backups = Directory.Exists(directory)
-            ? Directory.GetFiles(directory, "*.reg")
-                .Select(path => new FileInfo(path))
-                .OrderByDescending(info => info.LastWriteTime)
-                .Select(info => new RegistryBackup(info.Name, info.FullName, info.Length, info.LastWriteTime))
-                .ToArray()
-            : [];
+        var backups = new[] { (Folder: BackupDirectory, Unprotected: false), (Folder: OldBackupDirectory, Unprotected: true) }
+            .Where(place => Directory.Exists(place.Folder))
+            .SelectMany(place => new DirectoryInfo(place.Folder).GetFiles("*.reg")
+                .Select(info => new RegistryBackup(info.Name, info.FullName, info.Length, info.LastWriteTime, place.Unprotected)))
+            .OrderByDescending(backup => backup.CreatedAt)
+            .ToArray();
         return Task.FromResult<IReadOnlyList<RegistryBackup>>(backups);
     }
 
@@ -182,20 +178,52 @@ public sealed class BackupService(
             return OperationResult.Fail("Invalid backup file name.");
         }
 
-        var file = Path.Combine(BackupDirectory, name);
+        var file = Path.Combine(backup.Unprotected ? OldBackupDirectory : BackupDirectory, name);
         if (!File.Exists(file))
         {
             return OperationResult.Fail("The backup file no longer exists.");
         }
 
-        var result = await processes.RunAsync(new ProcessRequest(
-            "reg.exe", ["import", file], Timeout: TimeSpan.FromMinutes(2)), cancellationToken).ConfigureAwait(false);
-        return result.Ok
-            ? OperationResult.Success
-            : OperationResult.Fail(result.StandardError.Length > 0
-                ? result.StandardError.Split('\n')[0].Trim()
-                : "The registry backup could not be imported.");
+        // Read once, check that text, and import a protected copy of exactly that text.
+        string copy;
+        try
+        {
+            if (backup.Unprotected)
+            {
+                Links.Refuse(file, Path.GetDirectoryName(environment.AppDataDirectory)!);
+            }
+            var text = await File.ReadAllTextAsync(file, cancellationToken).ConfigureAwait(false);
+            if (RegFile.Problem(text, FullBranches) is { } problem)
+            {
+                return OperationResult.Fail(problem + " Nothing was changed.");
+            }
+            copy = Path.Combine(CleanStart.TempFolder(), Guid.NewGuid().ToString("N") + ".reg");
+            await File.WriteAllTextAsync(copy, text, Encoding.Unicode, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return OperationResult.Fail(ex.Message);
+        }
+
+        try
+        {
+            var result = await processes.RunAsync(new ProcessRequest(
+                "reg.exe", ["import", copy], Timeout: TimeSpan.FromMinutes(2)), cancellationToken).ConfigureAwait(false);
+            return result.Ok
+                ? OperationResult.Success
+                : OperationResult.Fail(result.StandardError.Length > 0
+                    ? result.StandardError.Split('\n')[0].Trim()
+                    : "The registry backup could not be imported.");
+        }
+        finally
+        {
+            File.Delete(copy);
+        }
     }
+
+    private static readonly string[] FullBranches = Branches
+        .Select(b => b.Key.Replace("HKLM\\", "HKEY_LOCAL_MACHINE\\").Replace("HKCU\\", "HKEY_CURRENT_USER\\"))
+        .ToArray();
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct RestorePointInfo

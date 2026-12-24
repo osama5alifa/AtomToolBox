@@ -7,9 +7,9 @@ namespace Atom.Toolbox.Infrastructure.Registry;
 /// Service control through advapi32 rather than shelling out to sc.exe. This is the same
 /// API Task Manager and services.msc use, so changes apply without a console round trip.
 /// </summary>
-public sealed class ServiceHost
+public class ServiceHost
 {
-    public void SetStartup(string serviceName, string startup)
+    public virtual void SetStartup(string serviceName, string startup)
     {
         using var handle = OpenService(serviceName, ServiceAccess.ChangeConfig);
         var startType = startup.ToLowerInvariant() switch
@@ -18,6 +18,7 @@ public sealed class ServiceHost
             "manual" => 3u,
             "automatic" => 2u,
             "delayed" => 2u,
+            "automatic-now" => 2u,
             _ => throw new ArgumentOutOfRangeException(nameof(startup), startup, "Unsupported service start mode.")
         };
 
@@ -30,9 +31,10 @@ public sealed class ServiceHost
         // "automatic" deliberately leaves the delayed-start flag as it is. Several Windows services
         // (for example WSearch) are "Automatic (Delayed)" by default, and reverting a tweak to
         // "automatic" must return them to that default rather than clear the flag.
-        if (startup.Equals("delayed", StringComparison.OrdinalIgnoreCase))
+        // "automatic-now" clears it: used only to put back a saved state that had no delay.
+        if (startup.ToLowerInvariant() is "delayed" or "automatic-now")
         {
-            var delayed = new ServiceDelayedAutoStart { Delayed = true };
+            var delayed = new ServiceDelayedAutoStart { Delayed = startup.Equals("delayed", StringComparison.OrdinalIgnoreCase) };
             if (!ChangeServiceConfig2(handle.DangerousGetHandle(), 3, ref delayed))
             {
                 throw new Win32Exception(Marshal.GetLastWin32Error(), $"Could not set delayed start for '{serviceName}'.");
@@ -41,7 +43,7 @@ public sealed class ServiceHost
     }
 
     /// <summary>Current SERVICE_STATUS state: 1 stopped, 2 start pending, 3 stop pending, 4 running.</summary>
-    public uint GetState(string serviceName)
+    public virtual uint GetState(string serviceName)
     {
         using var handle = OpenService(serviceName, ServiceAccess.QueryStatus);
         if (!QueryServiceStatus(handle.DangerousGetHandle(), out var status))
@@ -58,7 +60,7 @@ public sealed class ServiceHost
     private static readonly TimeSpan StateTimeout = TimeSpan.FromSeconds(20);
 
     /// <summary>Sends SERVICE_CONTROL_STOP and waits up to 20 s for STOPPED. Already stopped is success.</summary>
-    public void Stop(string serviceName)
+    public virtual void Stop(string serviceName)
     {
         using var handle = OpenService(serviceName, ServiceAccess.Stop | ServiceAccess.QueryStatus);
         if (!ControlService(handle.DangerousGetHandle(), 1, out _))
@@ -80,7 +82,7 @@ public sealed class ServiceHost
     /// success. A service that stops again, or is still starting after 20 s, is reported as a
     /// failure. (0.2.6 sent ControlService with code 0, which Windows rejects, so start always failed.)
     /// </summary>
-    public void Start(string serviceName)
+    public virtual void Start(string serviceName)
     {
         using var handle = OpenService(serviceName, ServiceAccess.Start | ServiceAccess.QueryStatus);
         if (!StartService(handle.DangerousGetHandle(), 0, null))

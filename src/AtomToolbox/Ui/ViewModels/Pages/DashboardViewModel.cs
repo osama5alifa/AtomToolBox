@@ -65,16 +65,29 @@ public sealed class DashboardViewModel : PageViewModel
         Uptime.Sub = "UPTIME";
 
         IsElevated = snapshot.IsElevated;
-        InfoCards.Clear();
-        InfoCards.Add(new KeyValueViewModel { Label = "OPERATING SYSTEM", Value = $"{snapshot.OsName} {snapshot.OsVersion}" });
-        InfoCards.Add(new KeyValueViewModel { Label = "BUILD", Value = snapshot.OsBuild });
-        InfoCards.Add(new KeyValueViewModel { Label = "HOSTNAME", Value = snapshot.HostName });
-        InfoCards.Add(new KeyValueViewModel { Label = "PROCESSOR", Value = snapshot.CpuName });
-        InfoCards.Add(new KeyValueViewModel { Label = "LOGICAL CORES", Value = snapshot.LogicalProcessors.ToString() });
-        InfoCards.Add(new KeyValueViewModel { Label = "GRAPHICS", Value = snapshot.GpuName });
-        InfoCards.Add(new KeyValueViewModel { Label = "ELEVATION", Value = snapshot.IsElevated ? "ADMINISTRATOR" : "STANDARD USER" });
-        InfoCards.Add(new KeyValueViewModel { Label = "SESSION", Value = $"{snapshot.Uptime.Days}d {snapshot.Uptime.Hours}h {snapshot.Uptime.Minutes}m" });
-        InfoCards.Add(new KeyValueViewModel { Label = "PROFILE", Value = "Windows_NT" });
+        (string Label, string Value)[] cards =
+        [
+            ("OPERATING SYSTEM", $"{snapshot.OsName} {snapshot.OsVersion}"),
+            ("BUILD", snapshot.OsBuild),
+            ("HOSTNAME", snapshot.HostName),
+            ("PROCESSOR", snapshot.CpuName),
+            ("LOGICAL CORES", snapshot.LogicalProcessors.ToString()),
+            ("GRAPHICS", snapshot.GpuName),
+            ("ELEVATION", snapshot.IsElevated ? "ADMINISTRATOR" : "STANDARD USER"),
+            ("SESSION", $"{snapshot.Uptime.Days}d {snapshot.Uptime.Hours}h {snapshot.Uptime.Minutes}m"),
+            ("PROFILE", "Windows_NT")
+        ];
+        for (var i = 0; i < cards.Length; i++)
+        {
+            if (i == InfoCards.Count)
+            {
+                InfoCards.Add(new KeyValueViewModel { Label = cards[i].Label, Value = cards[i].Value });
+            }
+            else if (InfoCards[i].Value != cards[i].Value)
+            {
+                InfoCards[i] = new KeyValueViewModel { Label = cards[i].Label, Value = cards[i].Value };
+            }
+        }
     }
 
     public static string FormatBytes(long bytes)

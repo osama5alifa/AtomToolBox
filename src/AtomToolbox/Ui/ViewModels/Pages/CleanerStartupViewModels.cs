@@ -31,7 +31,7 @@ public sealed class CleanerViewModel : PageViewModel
     private async Task<ActionOutcome> RunAsync(CleanerTask task)
     {
         Console.Write($"[{DateTime.Now:HH:mm:ss}] Cleaning: {task.Name}");
-        var result = await _cleaner.RunAsync(task, new Progress<string>(Console.Write));
+        var result = await RunningChanges.Run(task.Name, () => _cleaner.RunAsync(task, new Progress<string>(Console.Write)));
         if (!result.Ok)
         {
             Console.Write($"ERROR: {result.Error}");
@@ -51,6 +51,7 @@ public sealed class StartupViewModel : PageViewModel
     private readonly IEnvironmentService _environment;
     private readonly Action<string, string?> _toast;
     private readonly Dictionary<string, StartupEntry> _entries = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, ToggleRowViewModel> _rows = new(StringComparer.OrdinalIgnoreCase);
     private int _activeCount;
     private int _totalCount;
 
@@ -65,46 +66,50 @@ public sealed class StartupViewModel : PageViewModel
         CountText = "--";
         ShowAdminWarning = !environment.IsElevated;
         Intro = "DISABLE STOPS AN ITEM FROM LAUNCHING AT SIGN-IN WITHOUT DELETING ANYTHING. REGISTRY ENTRIES USE WINDOWS' OWN APPROVED-STATE FLAG (SAME MECHANISM AS TASK MANAGER); STARTUP-FOLDER SHORTCUTS ARE RENAMED WITH A .DISABLED SUFFIX. CHANGES TAKE EFFECT AT NEXT SIGN-IN.";
-        Toolbar.Add(new ActionButtonViewModel("REFRESH", new AsyncRelayCommand(LoadAsync)));
+        Toolbar.Add(new ActionButtonViewModel("REFRESH", new AsyncRelayCommand(() => LoadAsync(showBusy: true))));
     }
 
-    public override async Task LoadAsync()
+    public override Task LoadAsync() => LoadAsync(showBusy: _rows.Count == 0);
+
+    private async Task LoadAsync(bool showBusy)
     {
-        IsBusy = true;
+        IsBusy = showBusy;
         BusyText = "SCANNING STARTUP SOURCES...";
         try
         {
             var scan = await _startup.ScanAsync();
+            var changed = _rows.Count == 0 || scan.Entries.Count != _entries.Count || scan.Entries.Any(e =>
+                !_entries.TryGetValue(e.Id, out var old) || (old.Name, old.Source, old.Command) != (e.Name, e.Source, e.Command));
             _entries.Clear();
             _totalCount = scan.Entries.Count;
             _activeCount = scan.Entries.Count(e => e.IsEnabled);
-
-            var rows = new List<object>(scan.Entries.Count);
             foreach (var entry in scan.Entries)
             {
                 _entries[entry.Id] = entry;
-                rows.Add(new ToggleRowViewModel(
-                    entry.Name,
-                    $"[{entry.Source}] {entry.Command}",
-                    entry.IsEnabled,
-                    desired => SetEnabledAsync(entry, desired)));
+                if (!changed && _rows[entry.Id].CanAct)
+                {
+                    _rows[entry.Id].IsOn = entry.IsEnabled;
+                }
             }
 
-            Sections.Clear();
-            if (rows.Count == 0)
+            if (changed)
             {
-                rows.Add(new MessageViewModel { Text = "NO STARTUP ENTRIES FOUND." });
+                ShowRows(scan.Entries);
             }
-            Sections.Add(new PageSectionViewModel { Items = rows, Margin = new System.Windows.Thickness(0) });
+            if (changed || showBusy)
+            {
+                Console.Write($"{_totalCount} startup entries found ({_activeCount} enabled).");
+                if (scan.StaleOverrides > 0)
+                {
+                    Console.Write($"NOTE: {scan.StaleOverrides} registry override(s) without a matching Run entry were ignored.");
+                }
+            }
             CountText = $"({_totalCount} ENTRIES — {_activeCount} ENABLED / {_totalCount - _activeCount} DISABLED)";
-            Console.Write($"{_totalCount} startup entries found ({_activeCount} enabled).");
-            if (scan.StaleOverrides > 0)
-            {
-                Console.Write($"NOTE: {scan.StaleOverrides} registry override(s) without a matching Run entry were ignored.");
-            }
         }
         catch (Exception ex)
         {
+            _entries.Clear();
+            _rows.Clear();
             Sections.Clear();
             Sections.Add(new PageSectionViewModel
             {
@@ -119,6 +124,28 @@ public sealed class StartupViewModel : PageViewModel
         }
     }
 
+    private void ShowRows(IReadOnlyList<StartupEntry> entries)
+    {
+        _rows.Clear();
+        foreach (var entry in entries)
+        {
+            _rows[entry.Id] = new ToggleRowViewModel(
+                entry.Name,
+                $"[{entry.Source}] {entry.Command}",
+                entry.IsEnabled,
+                desired => SetEnabledAsync(_entries.GetValueOrDefault(entry.Id, entry), desired));
+        }
+
+        Sections.Clear();
+        Sections.Add(new PageSectionViewModel
+        {
+            Items = entries.Count == 0
+                ? [new MessageViewModel { Text = "NO STARTUP ENTRIES FOUND." }]
+                : entries.Select(e => (object)_rows[e.Id]).ToArray(),
+            Margin = new System.Windows.Thickness(0)
+        });
+    }
+
     private async Task<ToggleOutcome> SetEnabledAsync(StartupEntry entry, bool desired)
     {
         if (!_environment.IsElevated && entry.Id.StartsWith("run-hklm", StringComparison.OrdinalIgnoreCase))
@@ -126,7 +153,7 @@ public sealed class StartupViewModel : PageViewModel
             return ToggleOutcome.Fail(adminRequired: true, "Administrator rights are required for all-users startup items.");
         }
 
-        var result = await _startup.SetEnabledAsync(entry, desired);
+        var result = await RunningChanges.Run(entry.Name, () => _startup.SetEnabledAsync(entry, desired));
         if (!result.Ok || !result.Verified)
         {
             Console.Write($"ERROR: {result.Error}");

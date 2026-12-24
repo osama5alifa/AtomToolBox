@@ -12,6 +12,11 @@
     <ui:EmptyToCollapsedConverter x:Key="EmptyToCollapsed" />
     <ui:EmptyToVisibleConverter x:Key="EmptyToVisible" />
 
+    <!-- For every list of rows: built in small steps, see RowPanel. -->
+    <ItemsPanelTemplate x:Key="Rows">
+        <ui:RowPanel />
+    </ItemsPanelTemplate>
+
     <Style x:Key="ChoiceButton" TargetType="Button" BasedOn="{StaticResource GhostButton}">
         <Style.Triggers>
             <DataTrigger Binding="{Binding IsActive}" Value="True">

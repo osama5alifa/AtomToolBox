@@ -34,35 +34,51 @@ public sealed class TweakPageViewModel : PageViewModel
 
     public override Task LoadAsync()
     {
-        Sections.Clear();
-        _rows.Clear();
-
-        var rows = new List<object>(_page.Tweaks.Count);
-        foreach (var tweak in _page.Tweaks)
+        if (Sections.Count == 0)
         {
-            var row = new ToggleRowViewModel(
-                tweak.Name,
-                tweak.Description,
-                _tweaks.IsOn(_page, tweak),
-                desired => ToggleAsync(tweak, desired));
-            _rows[tweak.Id] = row;
-            rows.Add(row);
+            var rows = new List<object>(_page.Tweaks.Count);
+            foreach (var tweak in _page.Tweaks)
+            {
+                var row = new ToggleRowViewModel(
+                    tweak.Name,
+                    tweak.Description,
+                    _tweaks.IsOn(_page, tweak),
+                    desired => ToggleAsync(tweak, desired));
+                _rows[tweak.Id] = row;
+                rows.Add(row);
+            }
+            Sections.Add(new PageSectionViewModel { Items = rows, Margin = new System.Windows.Thickness(0) });
+        }
+        else
+        {
+            // The history page or another page with the same tweak may have changed it.
+            ShowStates();
         }
 
-        Sections.Add(new PageSectionViewModel
-        {
-            Items = rows,
-            Margin = new System.Windows.Thickness(0)
-        });
-
         UpdatePreview();
-        Console.Reset();
         return Task.CompletedTask;
+    }
+
+    private void ShowStates()
+    {
+        foreach (var tweak in _page.Tweaks)
+        {
+            if (_rows.TryGetValue(tweak.Id, out var row) && row.CanAct)
+            {
+                row.IsOn = _tweaks.IsOn(_page, tweak);
+            }
+        }
     }
 
     private async Task<ToggleOutcome> ToggleAsync(TweakDefinition tweak, bool desired)
     {
-        var result = await _tweaks.ToggleAsync(_page, tweak, desired, new Progress<string>(Console.Write));
+        if (await _tweaks.QuestionAsync(tweak, desired) is { } question && !Confirm.Ask(question))
+        {
+            Console.Write($"{tweak.Name}: not changed.");
+            return ToggleOutcome.Cancelled;
+        }
+
+        var result = await RunningChanges.Run(tweak.Name, () => _tweaks.ToggleAsync(_page, tweak, desired, new Progress<string>(Console.Write)));
         UpdatePreview();
         if (!result.Ok)
         {
@@ -87,14 +103,7 @@ public sealed class TweakPageViewModel : PageViewModel
                 _page,
                 new Progress<int>(done => BusyText = $"SCANNING... {done}/{_page.Tweaks.Count}"));
 
-            foreach (var tweak in _page.Tweaks)
-            {
-                if (_rows.TryGetValue(tweak.Id, out var row))
-                {
-                    row.IsOn = _tweaks.IsOn(_page, tweak);
-                }
-            }
-
+            ShowStates();
             UpdatePreview();
             Console.Write($"State check complete: {active} of {_page.Tweaks.Count} tweaks verified active.");
             _toast("REGISTRY STATE SYNCHRONIZED", $"{active} OF {_page.Tweaks.Count} TWEAKS VERIFIED ACTIVE");
@@ -135,8 +144,8 @@ public sealed class TweakPageViewModel : PageViewModel
         TweakActionKinds.PowerScheme => "powercfg /duplicatescheme " + string.Join(' ', action.Arguments ?? Array.Empty<string>()),
         TweakActionKinds.Accent => $"accent #{action.Color}",
         TweakActionKinds.PowerShell => "powershell " + Truncate(action.Script),
+        TweakActionKinds.RestartExplorer => "restart explorer",
         TweakActionKinds.Process => action.Executable + " " + string.Join(' ', action.Arguments ?? Array.Empty<string>()),
-        TweakActionKinds.Batch => "-- legacy helper script --",
         _ => action.Kind
     };
 

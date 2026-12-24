@@ -13,11 +13,14 @@
     <TieredCompilation>true</TieredCompilation>
     <PublishReadyToRun>false</PublishReadyToRun>
     <EnableDefaultApplicationDefinition>false</EnableDefaultApplicationDefinition>
+    <!-- Any normal program can set the user's variables; DOTNET_STARTUP_HOOKS would load its DLL into this elevated app. -->
+    <StartupHookSupport>false</StartupHookSupport>
   </PropertyGroup>
 
   <ItemGroup>
     <Resource Include="Assets\*.png" />
-    <Resource Include="Assets\Logos\*.png" />
+    <!-- Same pixels as the 2560x1440 files beside them, already scaled to the size the app shows. -->
+    <Resource Include="Assets\Logos\small\*.png" />
     <Resource Include="Assets\app.ico" />
   </ItemGroup>
 
@@ -30,8 +33,6 @@
     <EmbeddedResource Include="Atom.Toolbox.Infrastructure\Catalog\powerplans.json" />
     <EmbeddedResource Include="Atom.Toolbox.Infrastructure\Catalog\shortcuts.json" />
     <EmbeddedResource Include="Atom.Toolbox.Infrastructure\Catalog\*.pow" />
-    <EmbeddedResource Include="Atom.Toolbox.Infrastructure\Assets\Scripts\**\*.ps1">
-      <LogicalName>scripts/%(RecursiveDir)%(Filename)%(Extension)</LogicalName>
-    </EmbeddedResource>
+    <EmbeddedResource Include="Atom.Toolbox.Infrastructure\Assets\*.exe" />
   </ItemGroup>
 </Project>

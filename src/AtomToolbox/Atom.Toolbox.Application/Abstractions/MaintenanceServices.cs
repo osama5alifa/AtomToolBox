@@ -18,7 +18,8 @@ public interface IContextMenuService
 
 public interface IInstalledAppService
 {
-    Task<IReadOnlyList<InstalledApp>> ListAsync(CancellationToken cancellationToken = default);
+    /// <summary><paramref name="desktopApps"/> gets the desktop apps early, before the slower Store scan ends.</summary>
+    Task<IReadOnlyList<InstalledApp>> ListAsync(IProgress<IReadOnlyList<InstalledApp>>? desktopApps = null, CancellationToken cancellationToken = default);
     Task<OperationResult> UninstallAsync(InstalledApp app, CancellationToken cancellationToken = default);
 }
 
@@ -35,7 +36,7 @@ public interface ICleanerService
 
 public interface IAppInstallerService
 {
-    /// <summary>Downloads and installs. <paramref name="confirmUntrusted"/> is asked before an unsigned or badly signed installer runs; null means refuse.</summary>
+    /// <summary>Downloads and installs. <paramref name="confirmUntrusted"/> is asked before an installer runs that is not signed by the expected publisher; null means refuse.</summary>
     Task<OperationResult> InstallAsync(AppCatalogEntry app, IProgress<AppInstallProgress> progress, Func<string, Task<bool>>? confirmUntrusted = null, CancellationToken cancellationToken = default);
     void Cancel(string appId);
 }

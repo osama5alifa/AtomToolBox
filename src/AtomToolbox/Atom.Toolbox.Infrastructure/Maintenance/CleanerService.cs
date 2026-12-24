@@ -2,6 +2,7 @@ using System.Runtime.InteropServices;
 using Atom.Toolbox.Application.Abstractions;
 using Atom.Toolbox.Domain.Common;
 using Atom.Toolbox.Domain.Maintenance;
+using Atom.Toolbox.Infrastructure.Processes;
 using Atom.Toolbox.Infrastructure.Registry;
 
 namespace Atom.Toolbox.Infrastructure.Maintenance;
@@ -30,7 +31,7 @@ public sealed class CleanerService(
             {
                 case "win_temp":
                 {
-                    var user = DeleteContents(Path.GetTempPath(), recursive: true);
+                    var user = DeleteUserContents(Path.GetTempPath(), recursive: true, allowLinkedRoot: true);
                     var windowsTemp = DeleteContents(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "Temp"), true);
                     Report(log, task, (user.Files + windowsTemp.Files, user.Bytes + windowsTemp.Bytes));
                     return OperationResult.Success;
@@ -47,7 +48,7 @@ public sealed class CleanerService(
                 {
                     var recent = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
                         @"Microsoft\Windows\Recent");
-                    Report(log, task, DeleteContents(recent, true));
+                    Report(log, task, DeleteUserContents(recent, true));
                     return OperationResult.Success;
                 }
 
@@ -75,8 +76,8 @@ public sealed class CleanerService(
                             cleared++;
                         }
                     }
-                    log?.Report($"{task.Name}: {cleared} log(s) cleared.");
-                    return OperationResult.Success;
+                    log?.Report($"{task.Name}: {cleared} of 5 logs cleared.");
+                    return cleared > 0 ? OperationResult.Success : OperationResult.Fail("Windows did not clear any event log.");
                 }
 
                 case "dns_cache":
@@ -90,8 +91,10 @@ public sealed class CleanerService(
 
                 case "wu_cache":
                 {
+                    var wasRunning = false;
                     try
                     {
+                        wasRunning = services.GetState("wuauserv") == 4;
                         services.Stop("wuauserv");
                     }
                     catch (Exception)
@@ -103,7 +106,10 @@ public sealed class CleanerService(
                     var freed = DeleteContents(Path.Combine(windows, @"SoftwareDistribution\Download"), true);
                     try
                     {
-                        services.Start("wuauserv");
+                        if (wasRunning)
+                        {
+                            services.Start("wuauserv");
+                        }
                     }
                     catch (Exception)
                     {
@@ -117,7 +123,7 @@ public sealed class CleanerService(
                 {
                     var explorer = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                         @"Microsoft\Windows\Explorer");
-                    var freed = DeleteContents(explorer, false, "thumbcache_*");
+                    var freed = DeleteUserContents(explorer, false, "thumbcache_*");
                     environment.RestartExplorer();
                     Report(log, task, freed);
                     return OperationResult.Success;
@@ -128,7 +134,7 @@ public sealed class CleanerService(
                     var windows = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
                     var minidumps = DeleteContents(Path.Combine(windows, "Minidump"), true);
                     var local = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CrashDumps");
-                    var crashDumps = DeleteContents(local, true);
+                    var crashDumps = DeleteUserContents(local, true);
                     Report(log, task, (minidumps.Files + crashDumps.Files, minidumps.Bytes + crashDumps.Bytes));
                     return OperationResult.Success;
                 }
@@ -147,20 +153,44 @@ public sealed class CleanerService(
         }
     }
 
-    private static (int Files, long Bytes) DeleteContents(string path, bool recursive, string? pattern = null)
+    /// <summary>
+    /// For folders of the user, cleaned with the user's own rights. The TEMP variable and links in
+    /// these folders can be changed by any program; administrator rights would delete whatever they point to.
+    /// </summary>
+    private (int Files, long Bytes) DeleteUserContents(string path, bool recursive, string? pattern = null, bool allowLinkedRoot = false)
+    {
+        (int, long) result = default;
+        UserRights.Run(environment.IsElevated, () => result = DeleteContents(path, recursive, pattern, allowLinkedRoot));
+        return result;
+    }
+
+    /// <summary>
+    /// Deletes the files under <paramref name="path"/>. Linked folders (junctions, symbolic links)
+    /// are never entered: 0.2.7 followed them and could delete files outside the cleaned folder.
+    /// A folder that cannot be read is skipped. <paramref name="allowLinkedRoot"/> is for %TEMP%,
+    /// which some people move to another drive with a link.
+    /// </summary>
+    internal static (int Files, long Bytes) DeleteContents(
+        string path, bool recursive, string? pattern = null, bool allowLinkedRoot = false)
     {
         var files = 0;
         long bytes = 0;
-        if (!Directory.Exists(path))
+        if (!Directory.Exists(path) || HoldsUserOrSystemFiles(path) ||
+            (!allowLinkedRoot && new DirectoryInfo(path).Attributes.HasFlag(FileAttributes.ReparsePoint)))
         {
             return (files, bytes);
         }
 
+        var options = new EnumerationOptions
+        {
+            RecurseSubdirectories = recursive,
+            IgnoreInaccessible = true,
+            AttributesToSkip = FileAttributes.ReparsePoint
+        };
+
         try
         {
-            foreach (var file in Directory.EnumerateFiles(path, pattern ?? "*", recursive
-                         ? SearchOption.AllDirectories
-                         : SearchOption.TopDirectoryOnly))
+            foreach (var file in Directory.EnumerateFiles(path, pattern ?? "*", options))
             {
                 try
                 {
@@ -184,7 +214,7 @@ public sealed class CleanerService(
 
             if (recursive)
             {
-                foreach (var directory in Directory.EnumerateDirectories(path, "*", SearchOption.AllDirectories)
+                foreach (var directory in Directory.EnumerateDirectories(path, "*", options)
                              .OrderByDescending(d => d.Length))
                 {
                     try
@@ -204,6 +234,30 @@ public sealed class CleanerService(
         }
 
         return (files, bytes);
+    }
+
+    /// <summary>
+    /// A wrong TEMP variable (a drive root, the profile or the Windows folder) must not turn the
+    /// cleaner loose on it.
+    /// </summary>
+    internal static bool HoldsUserOrSystemFiles(string path)
+    {
+        var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path)) + Path.DirectorySeparatorChar;
+        if (Path.GetPathRoot(root)?.Length >= root.Length - 1)
+        {
+            return true;
+        }
+        return new[]
+        {
+            Environment.SpecialFolder.UserProfile, Environment.SpecialFolder.Windows, Environment.SpecialFolder.System,
+            Environment.SpecialFolder.ProgramFiles, Environment.SpecialFolder.ProgramFilesX86,
+            Environment.SpecialFolder.MyDocuments, Environment.SpecialFolder.DesktopDirectory,
+            Environment.SpecialFolder.MyPictures, Environment.SpecialFolder.LocalApplicationData,
+            Environment.SpecialFolder.ApplicationData
+        }
+        .Select(Environment.GetFolderPath)
+        .Where(p => p.Length > 0)
+        .Any(p => (p + Path.DirectorySeparatorChar).StartsWith(root, StringComparison.OrdinalIgnoreCase));
     }
 
     private static void Report(IProgress<string>? log, CleanerTask task, (int Files, long Bytes) result) =>

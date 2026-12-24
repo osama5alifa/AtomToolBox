@@ -116,6 +116,10 @@ public sealed class ToggleRowViewModel : ItemViewModel
                 Tone = StatusTone.On;
                 await Task.Delay(1800).ConfigureAwait(true);
             }
+            else if (result == ToggleOutcome.Cancelled)
+            {
+                IsOn = !desired;
+            }
             else
             {
                 IsOn = !desired;
@@ -144,6 +148,10 @@ public sealed class ToggleRowViewModel : ItemViewModel
 public sealed record ToggleOutcome(bool Ok, bool AdminRequired = false, string? Error = null)
 {
     public static ToggleOutcome Success { get; } = new(true);
+
+    /// <summary>The user said no to a question: the switch goes back, nothing failed.</summary>
+    public static ToggleOutcome Cancelled { get; } = new(false, Error: "Cancelled");
+
     public static ToggleOutcome Fail(bool adminRequired = false, string? error = null) => new(false, adminRequired, error);
 }
 
@@ -220,6 +228,7 @@ public sealed class ProcessRowViewModel : ItemViewModel
 {
     private readonly Func<Task<ActionOutcome>> _kill;
     private readonly Func<Task<ActionOutcome>> _block;
+    private string _memory;
     private string _statusText = "";
     private StatusTone _tone = StatusTone.Neutral;
 
@@ -228,7 +237,7 @@ public sealed class ProcessRowViewModel : ItemViewModel
     {
         Pid = pid;
         Name = name;
-        Memory = memory;
+        _memory = memory;
         IsProtected = isProtected;
         _kill = kill;
         _block = block;
@@ -238,7 +247,7 @@ public sealed class ProcessRowViewModel : ItemViewModel
 
     public int Pid { get; }
     public string Name { get; }
-    public string Memory { get; }
+    public string Memory { get => _memory; set => Set(ref _memory, value); }
     public bool IsProtected { get; }
     public bool CanControl => !IsProtected && !IsBusy;
     public ICommand KillCommand { get; }
@@ -357,7 +366,10 @@ public sealed class AppRowViewModel : ItemViewModel
 public sealed class ConsoleViewModel : ObservableObject
 {
     private const int MaxLines = 400;
+    private readonly Queue<string> _lines = new();
     private string _text = "-- Ready --";
+    private System.Windows.Threading.DispatcherTimer? _pause;
+    private bool _changed;
 
     public ConsoleViewModel()
     {
@@ -375,20 +387,47 @@ public sealed class ConsoleViewModel : ObservableObject
     public void Write(string message)
     {
         var line = message.StartsWith('>') || message.StartsWith('[') ? message : "> " + message;
-        var lines = Text == "-- Ready --" || Text == "-- No active tweaks --"
-            ? new List<string>()
-            : Text.Split('\n').ToList();
-        lines.Add(line);
-        if (lines.Count > MaxLines)
+        _lines.Enqueue(line);
+        while (_lines.Count > MaxLines)
         {
-            lines.RemoveRange(0, lines.Count - MaxLines);
+            _lines.Dequeue();
         }
-        Text = string.Join('\n', lines);
+        _changed = true;
+        if (_pause is not { IsEnabled: true })
+        {
+            Show();
+        }
     }
 
-    public void Reset(string placeholder = "-- Ready --") => Text = placeholder;
+    /// <summary>
+    /// Laying out a full log takes about 50 ms. A long job writes many lines a second, so the text is
+    /// shown at once and then at most ten times a second.
+    /// </summary>
+    private void Show()
+    {
+        if (!_changed)
+        {
+            _pause?.Stop();
+            return;
+        }
+        _changed = false;
+        Text = string.Join('\n', _lines);
+        if (_pause is null)
+        {
+            _pause = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
+            _pause.Tick += (_, _) => Show();
+        }
+        _pause.Start();
+    }
 
-    public void Clear() => Text = "-- Ready --";
+    public void Reset(string placeholder = "-- Ready --")
+    {
+        _lines.Clear();
+        _changed = false;
+        Text = placeholder;
+    }
+
+    public void Clear() => Reset();
 }
 
 public sealed class MetricCardViewModel : ObservableObject
@@ -456,7 +495,16 @@ public class PageViewModel : ObservableObject
     public ConsoleViewModel Console { get; } = new();
     public bool HasConsole { get; protected set; } = true;
 
+    /// <summary>
+    /// Reads the page's data. Called on every visit: the shell keeps the page, so a later visit
+    /// refreshes what is there and builds new rows only when the data changed.
+    /// </summary>
     public virtual Task LoadAsync() => Task.CompletedTask;
+
+    /// <summary>Called on every visit before the page is shown.</summary>
+    public virtual void Activate()
+    {
+    }
 
     /// <summary>Called when the shell navigates away; pages stop timers here.</summary>
     public virtual void Deactivate()

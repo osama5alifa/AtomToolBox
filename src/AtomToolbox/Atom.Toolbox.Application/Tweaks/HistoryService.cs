@@ -116,13 +116,23 @@ public sealed class HistoryService(
                 return OperationResult.Fail("This tweak is not part of the current catalog.");
             }
 
+            if (state.IsOn(entry.PageId, entry.Id) != entry.Applied && executor.GetRecord(tweak) == TweakRecord.None)
+            {
+                // Without this, undoing an old entry would write the usual Windows value over what the user has now.
+                log?.Report($"{entry.Name}: already {(entry.Applied ? "OFF" : "ON")}, nothing to change");
+                return OperationResult.Success;
+            }
+
             var result = await executor.ApplyAsync(tweak, !entry.Applied, log, cancellationToken).ConfigureAwait(false);
             if (!result.Ok)
             {
                 return result;
             }
 
-            state.Set(entry.PageId, entry.Id, !entry.Applied);
+            foreach (var page in catalog.Pages.Where(p => p.Tweaks.Any(t => t.Id.Equals(entry.Id, StringComparison.OrdinalIgnoreCase))))
+            {
+                state.Set(page.Id, entry.Id, !entry.Applied);
+            }
             log?.Report($"{entry.Name}: {(entry.Applied ? "REVERTED" : "RE-APPLIED")}");
             return OperationResult.Success;
         }
@@ -130,6 +140,20 @@ public sealed class HistoryService(
         // 0.2.6 could run a "cmd:" command stored in history.json. That file is user-writable and
         // the app runs elevated, so stored commands are never executed.
         return OperationResult.Fail("This entry has no revert data.");
+    }
+
+    public string? Question(HistoryEntry entry)
+    {
+        var tweak = entry.PageId is null ? null : catalog.FindTweak(entry.PageId, entry.Id);
+        if (tweak is null)
+        {
+            return null;
+        }
+        return !entry.Applied
+            ? TweakService.Warning(tweak)
+            : tweak.Revert.Count > 0 && state.IsOn(entry.PageId!, entry.Id) && executor.GetRecord(tweak) == TweakRecord.None
+                ? TweakService.NoSavedState(tweak)
+                : null;
     }
 
     private void Remove(HistoryEntry entry)

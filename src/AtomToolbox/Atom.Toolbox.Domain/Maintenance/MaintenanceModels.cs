@@ -55,7 +55,9 @@ public sealed record InstalledApp(
     string UninstallString,
     bool IsWindowsApp,
     string? PackageFullName,
-    string? InstallLocation);
+    string? InstallLocation,
+    bool PerUser = false,
+    string? RegistryPath = null);
 
 public sealed record DebloatCatalogEntry(
     string Id,
@@ -73,8 +75,12 @@ public sealed record DebloatApp(
     int InstalledCount,
     int ProvisionedCount,
     int ProtectedCount,
-    bool CanRemove)
+    bool CanRemove,
+    bool Advanced = false,
+    bool Caution = false)
 {
+    // Advanced: a Windows component that Windows marks as not removable; removal uses the
+    // AppX end-of-life marker. Caution: removable, but other features depend on it.
     public bool Installed => InstalledCount > 0;
     public bool Provisioned => ProvisionedCount > 0;
     public bool Absent => InstalledCount == 0 && ProvisionedCount == 0;
@@ -101,7 +107,8 @@ public sealed record DebloatRemovalOutcome(
 
 public sealed record RestorePoint(int SequenceNumber, string Description, DateTimeOffset CreatedAt);
 
-public sealed record RegistryBackup(string Name, string FilePath, long SizeBytes, DateTimeOffset CreatedAt);
+/// <param name="Unprotected">Made by 0.2.7 or older, in a folder that any program can change.</param>
+public sealed record RegistryBackup(string Name, string FilePath, long SizeBytes, DateTimeOffset CreatedAt, bool Unprotected = false);
 
 public sealed record CleanerTask(string Id, string Name, string Description);
 
@@ -111,7 +118,8 @@ public sealed record AppCatalogEntry(
     string Category,
     string Url,
     string FileName,
-    string InstallType);
+    string InstallType,
+    IReadOnlyList<string> Publishers);
 
 public sealed record AppInstallProgress(string AppId, string Stage, int Percent, string? Message = null);
 
